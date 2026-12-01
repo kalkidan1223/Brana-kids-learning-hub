@@ -200,23 +200,12 @@ export default function VideoModal({ open, onClose, lessonId, video, onSaved }) 
                 className={inputCls}
               />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-medium text-slate-500">Thumbnail URL (optional)</label>
               <input
                 placeholder="https://…"
                 value={form.thumbnail_url}
                 onChange={(e) => setForm((f) => ({ ...f, thumbnail_url: e.target.value }))}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">Duration (seconds, optional)</label>
-              <input
-                type="number"
-                min="1"
-                value={form.duration_seconds}
-                onChange={(e) => setForm((f) => ({ ...f, duration_seconds: e.target.value }))}
-                placeholder="e.g. 180"
                 className={inputCls}
               />
             </div>

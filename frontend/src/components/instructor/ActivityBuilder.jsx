@@ -172,9 +172,40 @@ const ACTIVITY_TYPE_CONFIGS = {
 
 const DIFFICULTIES = ['beginner', 'easy', 'medium', 'hard', 'advanced'];
 
-export default function ActivityBuilder({ open, onClose, lessonId, activity, onSaved }) {
+const ENGLISH_ALPHABET = [
+  { letter: 'A', word: 'Apple', emoji: '🍎' },
+  { letter: 'B', word: 'Ball', emoji: '⚽' },
+  { letter: 'C', word: 'Cat', emoji: '🐱' },
+  { letter: 'D', word: 'Dog', emoji: '🐶' },
+  { letter: 'E', word: 'Elephant', emoji: '🐘' },
+  { letter: 'F', word: 'Fish', emoji: '🐟' },
+  { letter: 'G', word: 'Grapes', emoji: '🍇' },
+  { letter: 'H', word: 'House', emoji: '🏠' },
+  { letter: 'I', word: 'Ice Cream', emoji: '🍦' },
+  { letter: 'J', word: 'Juice', emoji: '🧃' },
+  { letter: 'K', word: 'Kite', emoji: '🪁' },
+  { letter: 'L', word: 'Lion', emoji: '🦁' },
+  { letter: 'M', word: 'Moon', emoji: '🌙' },
+  { letter: 'N', word: 'Nest', emoji: '🪺' },
+  { letter: 'O', word: 'Orange', emoji: '🍊' },
+  { letter: 'P', word: 'Pencil', emoji: '✏️' },
+  { letter: 'Q', word: 'Queen', emoji: '👑' },
+  { letter: 'R', word: 'Rabbit', emoji: '🐰' },
+  { letter: 'S', word: 'Sun', emoji: '☀️' },
+  { letter: 'T', word: 'Tree', emoji: '🌳' },
+  { letter: 'U', word: 'Umbrella', emoji: '☂️' },
+  { letter: 'V', word: 'Violin', emoji: '🎻' },
+  { letter: 'W', word: 'Whale', emoji: '🐋' },
+  { letter: 'X', word: 'Xylophone', emoji: '🎶' },
+  { letter: 'Y', word: 'Yarn', emoji: '🧶' },
+  { letter: 'Z', word: 'Zebra', emoji: '🦓' },
+];
+
+export default function ActivityBuilder({ open, onClose, lessonId, activity, onSaved, courseTitle = '', subjectName = '' }) {
   const isEdit = Boolean(activity);
   const { reference } = useReferenceKit();
+  const courseContext = `${courseTitle} ${subjectName}`.toLowerCase();
+  const defaultLang = /amharic|fidel|አማርኛ/.test(courseContext) ? 'amharic' : 'english';
   const [form, setForm] = useState({
     title: '',
     activity_type: 'multiple_choice',
@@ -545,6 +576,7 @@ function ActivityConfigFields({ activityType, config, setConfig, inputCls, label
           inputCls={inputCls}
           labelCls={labelCls}
           reference={reference}
+          defaultLang={defaultLang}
         />
       );
     
@@ -574,6 +606,7 @@ function ActivityConfigFields({ activityType, config, setConfig, inputCls, label
           inputCls={inputCls}
           labelCls={labelCls}
           reference={reference}
+          defaultLang={defaultLang}
         />
       );
     
@@ -591,6 +624,7 @@ function ActivityConfigFields({ activityType, config, setConfig, inputCls, label
           inputCls={inputCls}
           labelCls={labelCls}
           reference={reference}
+          defaultLang={defaultLang}
         />
       );
     case 'number_tracing':
@@ -921,12 +955,13 @@ function FillInBlankConfig({ config, setConfig, inputCls, labelCls }) {
 // The instructor chooses or authors the words and letter pairs.
 // Teachers can select from the school word bank OR add custom words directly on the fly.
 // ============================================
-function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference = {} }) {
+function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference = {}, defaultLang = 'english' }) {
   const pairs = config.pairs || [];
   const words = reference.picture_words || [];
   const letters = reference.fidel_letters || [];
 
-  const [mode, setMode] = useState('library'); // 'library' | 'custom'
+  const [langMode, setLangMode] = useState(defaultLang); // 'english' | 'amharic' | 'any'
+  const [mode, setMode] = useState('custom'); // 'library' | 'custom'
   const [filterText, setFilterText] = useState('');
 
   // Custom pair form
@@ -934,7 +969,7 @@ function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference =
   const [customLetter, setCustomLetter] = useState('');
   const [customEmoji, setCustomEmoji] = useState('🍎');
   const [customEnglish, setCustomEnglish] = useState('');
-  const [saveToBank, setSaveToBank] = useState(true);
+  const [saveToBank, setSaveToBank] = useState(false);
   const [savingCustom, setSavingCustom] = useState(false);
 
   const addPair = (word) => {
@@ -942,6 +977,13 @@ function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference =
     setConfig('pairs', [
       ...pairs,
       { left: word.example_for_letter || word.word.charAt(0), right: word.word, emoji: word.emoji || '' },
+    ]);
+  };
+
+  const addEnglishPair = (entry) => {
+    setConfig('pairs', [
+      ...pairs,
+      { left: entry.letter, right: entry.word, emoji: entry.emoji },
     ]);
   };
 
@@ -1026,20 +1068,29 @@ function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference =
                   title="Edit picture emoji"
                 />
 
-                {/* Editable Letter */}
-                <select
-                  value={pair.left}
+                {/* Editable Left / Letter */}
+                <input
+                  type="text"
+                  list={`matching-letters-${langMode}-${idx}`}
+                  value={pair.left || ''}
                   onChange={(e) => updatePair(idx, 'left', e.target.value)}
-                  className={`w-20 ${inputCls}`}
-                  aria-label="Letter"
-                >
-                  <option value="">—</option>
-                  {letters.map((l) => (
-                    <option key={l.base_char} value={l.base_char}>
-                      {l.base_char} ({l.sound})
-                    </option>
-                  ))}
-                </select>
+                  className={`w-24 font-bold text-center ${inputCls}`}
+                  placeholder={langMode === 'english' ? 'A' : langMode === 'amharic' ? 'ሀ' : 'Left'}
+                  aria-label="Letter or Left Item"
+                />
+                <datalist id={`matching-letters-${langMode}-${idx}`}>
+                  {langMode === 'amharic'
+                    ? letters.map((l) => (
+                        <option key={l.base_char} value={l.base_char}>
+                          {l.base_char} ({l.sound})
+                        </option>
+                      ))
+                    : ENGLISH_ALPHABET.map((l) => (
+                        <option key={l.letter} value={l.letter}>
+                          {l.letter} ({l.word})
+                        </option>
+                      ))}
+                </datalist>
 
                 <span className="text-gray-400 shrink-0 font-bold">⟷</span>
 
@@ -1065,19 +1116,31 @@ function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference =
           </div>
         )}
 
+        {/* Language / Alphabet Switcher */}
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <span className="text-xs font-bold text-slate-500">Language / Mode:</span>
+          {[
+            { id: 'english', label: '🌐 English (A–Z)' },
+            { id: 'amharic', label: '🇪🇹 Amharic (ሀ–ፐ)' },
+            { id: 'any', label: '✏️ Any / Free Text' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setLangMode(tab.id)}
+              className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                langMode === tab.id
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {/* Mode Selector Tabs */}
         <div className="flex border-b border-gray-200 mb-3">
-          <button
-            type="button"
-            onClick={() => setMode('library')}
-            className={`py-2 px-4 text-xs font-bold transition border-b-2 ${
-              mode === 'library'
-                ? 'border-indigo-600 text-indigo-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
-            }`}
-          >
-            📚 Choose from Word Bank ({words.length})
-          </button>
           <button
             type="button"
             onClick={() => setMode('custom')}
@@ -1087,74 +1150,142 @@ function MatchingGameConfig({ config, setConfig, inputCls, labelCls, reference =
                 : 'border-transparent text-gray-500 hover:text-gray-700'
             }`}
           >
-            ✨ + Author Custom Word
+            ✨ + Author Custom Pair
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('library')}
+            className={`py-2 px-4 text-xs font-bold transition border-b-2 ${
+              mode === 'library'
+                ? 'border-indigo-600 text-indigo-600'
+                : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            📚 {langMode === 'english' ? `English A–Z Starter Bank (${ENGLISH_ALPHABET.length})` : `Choose from Word Bank (${words.length})`}
           </button>
         </div>
 
         {/* Tab 1: Library Picker with Live Search Filter */}
         {mode === 'library' && (
-          <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
-            <input
-              type="text"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Search library words (e.g. አንበሳ, Lion)..."
-              className="w-full text-xs rounded-lg border border-slate-200 p-2 bg-white"
-            />
-            <select
-              value=""
-              onChange={(e) => {
-                const word = words.find((w) => w.word === e.target.value);
-                if (word) addPair(word);
-              }}
-              className={inputCls}
-            >
-              <option value="">— choose from {filteredWords.length} words —</option>
-              {filteredWords.map((w) => (
-                <option key={w.id} value={w.word}>
-                  {w.emoji} {w.word} {w.english ? `(${w.english})` : ''} {w.example_for_letter ? `[${w.example_for_letter}]` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          langMode === 'english' ? (
+            <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-48 overflow-y-auto">
+                {ENGLISH_ALPHABET.map((entry) => (
+                  <button
+                    key={entry.letter}
+                    type="button"
+                    onClick={() => addEnglishPair(entry)}
+                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50 text-xs font-bold text-slate-700 transition"
+                    title={`Add ${entry.letter} ↔ ${entry.word}`}
+                  >
+                    <span>{entry.emoji}</span>
+                    <span className="truncate">{entry.letter} · {entry.word}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Search library words (e.g. አንበሳ, Lion)..."
+                className="w-full text-xs rounded-lg border border-slate-200 p-2 bg-white"
+              />
+              <select
+                value=""
+                onChange={(e) => {
+                  const word = words.find((w) => w.word === e.target.value);
+                  if (word) addPair(word);
+                }}
+                className={inputCls}
+              >
+                <option value="">— choose from {filteredWords.length} words —</option>
+                {filteredWords.map((w) => (
+                  <option key={w.id} value={w.word}>
+                    {w.emoji} {w.word} {w.english ? `(${w.english})` : ''} {w.example_for_letter ? `[${w.example_for_letter}]` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )
         )}
 
         {/* Tab 2: Custom Word Authoring */}
         {mode === 'custom' && (
           <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 space-y-3">
-            <div className="text-xs font-bold text-indigo-900">Add a new word to this matching activity:</div>
+            <div className="text-xs font-bold text-indigo-900">Add a new pair to this matching activity:</div>
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] font-bold text-slate-700 block mb-1">Amharic Word *</label>
+                <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                  {langMode === 'amharic' ? 'Amharic Word *' : langMode === 'english' ? 'English Word *' : 'Right Item / Word *'}
+                </label>
                 <input
                   type="text"
                   value={customWord}
                   onChange={(e) => {
                     setCustomWord(e.target.value);
-                    if (!customLetter && e.target.value) {
-                      setCustomLetter(e.target.value.charAt(0));
+                    if (!customLetter && e.target.value && langMode !== 'any') {
+                      setCustomLetter(
+                        langMode === 'english' ? e.target.value.charAt(0).toUpperCase() : e.target.value.charAt(0)
+                      );
                     }
                   }}
-                  placeholder="e.g. መጽሐፍ"
+                  placeholder={langMode === 'amharic' ? 'e.g. መጽሐፍ' : langMode === 'english' ? 'e.g. Apple' : 'e.g. 4 or Apple'}
                   className={`${inputCls} text-sm font-bold`}
                 />
               </div>
 
               <div>
-                <label className="text-[11px] font-bold text-slate-700 block mb-1">Matching Fidel Letter</label>
-                <select
-                  value={customLetter}
-                  onChange={(e) => setCustomLetter(e.target.value)}
-                  className={`${inputCls} text-sm`}
-                >
-                  <option value="">— Choose Letter —</option>
-                  {letters.map((l) => (
-                    <option key={l.base_char} value={l.base_char}>
-                      {l.base_char} ({l.sound})
-                    </option>
-                  ))}
-                </select>
+                <label className="text-[11px] font-bold text-slate-700 block mb-1">
+                  {langMode === 'amharic' ? 'Matching Fidel Letter' : langMode === 'english' ? 'Matching English Letter (A–Z)' : 'Left Item / Prompt'}
+                </label>
+                {langMode === 'amharic' ? (
+                  <select
+                    value={customLetter}
+                    onChange={(e) => setCustomLetter(e.target.value)}
+                    className={`${inputCls} text-sm`}
+                  >
+                    <option value="">— Choose Letter —</option>
+                    {letters.map((l) => (
+                      <option key={l.base_char} value={l.base_char}>
+                        {l.base_char} ({l.sound})
+                      </option>
+                    ))}
+                  </select>
+                ) : langMode === 'english' ? (
+                  <div className="flex gap-2">
+                    <select
+                      value={ENGLISH_ALPHABET.some((l) => l.letter === customLetter.toUpperCase()) ? customLetter.toUpperCase() : ''}
+                      onChange={(e) => setCustomLetter(e.target.value)}
+                      className={`${inputCls} text-sm`}
+                    >
+                      <option value="">— Choose A–Z —</option>
+                      {ENGLISH_ALPHABET.map((l) => (
+                        <option key={l.letter} value={l.letter}>
+                          {l.letter} ({l.word})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={customLetter}
+                      onChange={(e) => setCustomLetter(e.target.value)}
+                      placeholder="or type"
+                      className={`w-24 ${inputCls} text-sm`}
+                    />
+                  </div>
+                ) : (
+                  <input
+                    type="text"
+                    value={customLetter}
+                    onChange={(e) => setCustomLetter(e.target.value)}
+                    placeholder="e.g. 2+2 or A"
+                    className={`${inputCls} text-sm`}
+                  />
+                )}
               </div>
 
               <div>

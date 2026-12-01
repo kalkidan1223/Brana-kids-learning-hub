@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import Layout from '../../components/Layout';
+import { useParams, Link } from 'react-router-dom';
+import InstructorLayout from '../../components/InstructorLayout';
 import axiosClient from '../../api/axiosClient';
 
 const QUESTION_TYPES = [
@@ -113,21 +113,21 @@ export default function InstructorQuizManage() {
 
   if (loading) {
     return (
-      <Layout>
+      <InstructorLayout>
         <div className="flex items-center justify-center min-h-[60vh]">
           <div className="text-center">
             <div className="animate-spin rounded-full h-16 w-16 border-4 border-blue-500 border-t-transparent mx-auto"></div>
             <p className="mt-4 text-gray-600 font-medium">Loading quiz...</p>
           </div>
         </div>
-      </Layout>
+      </InstructorLayout>
     );
   }
 
   const totalPoints = questions.reduce((sum, q) => sum + (q.points || 0), 0);
 
   return (
-    <Layout>
+    <InstructorLayout>
       <div className="max-w-6xl mx-auto px-4 py-8">
         {/* Header */}
         <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-3xl p-8 text-white shadow-xl mb-8">
@@ -363,6 +363,6 @@ export default function InstructorQuizManage() {
           </form>
         </div>
       </div>
-    </Layout>
+    </InstructorLayout>
   );
 }

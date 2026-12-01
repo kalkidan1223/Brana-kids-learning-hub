@@ -5,6 +5,7 @@ import {
   MdCheckCircle, MdStars, MdPlayArrow, MdPause, MdFullscreen
 } from 'react-icons/md';
 import { resolveFileUrl } from '../../utils/fileUrl';
+import LessonResourceViewer, { VideoResourceViewer } from './LessonResourceViewer';
 import useVoiceGuide from '../../hooks/useVoiceGuide';
 import axiosClient from '../../api/axiosClient';
 
@@ -108,23 +109,15 @@ export default function BasicChildLessonExperience({
       onResourceCompleted(res.id);
     }
 
-    // Call backend progress if material or video
-    if (res && res.resource_type === 'material') {
-      try {
-        await axiosClient.post(`/child/learning/progress/material/${res.resource_id}`, {
-          view_percentage: 100,
-        });
-      } catch (err) {
-        // silent
-      }
-    }
   };
 
   const handleNext = () => {
-    // If not marked done yet, mark it done as child moves forward
-    markStepDone(currentIndex);
+    // Navigation never marks learning content complete. The resource itself
+    // must report verified completion before the child can move on.
+    if (!currentStepCompleted) return;
 
     if (isLastStep) {
+      if (completedSteps.size < resources.length) return;
       setCelebrating(true);
       if (onFinishLesson) onFinishLesson();
     } else {
@@ -302,7 +295,7 @@ export default function BasicChildLessonExperience({
           {getMascotCheer()}
         </p>
         <span className="text-xs font-black text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full">
-          {Math.round(((completedSteps.size + (currentStepCompleted ? 1 : 0)) / Math.max(1, resources.length)) * 100)}% Done
+          {Math.min(100, Math.round((completedSteps.size / Math.max(1, resources.length)) * 100))}% Done
         </span>
       </div>
 
@@ -418,14 +411,17 @@ export default function BasicChildLessonExperience({
 
           <button
             onClick={handleNext}
+            disabled={!currentStepCompleted || (isLastStep && completedSteps.size < resources.length)}
             className={`inline-flex items-center gap-2 rounded-2xl px-7 py-3 text-sm font-black text-white shadow-lg transition active:scale-95 ${
-              isLastStep
+              !currentStepCompleted || (isLastStep && completedSteps.size < resources.length)
+                ? 'bg-slate-400 cursor-not-allowed shadow-none'
+                : isLastStep
                 ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-amber-200'
                 : 'bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 shadow-indigo-200'
             }`}
           >
-            <span>{isLastStep ? 'Finish Lesson 🎉' : 'Next Step'}</span>
-            {!isLastStep && <MdArrowForward className="text-lg" />}
+            <span>{!currentStepCompleted ? 'Finish this step first' : isLastStep ? 'Finish Lesson 🎉' : 'Next Step'}</span>
+            {!isLastStep && currentStepCompleted && <MdArrowForward className="text-lg" />}
           </button>
         </footer>
       </main>
@@ -643,92 +639,19 @@ function LearningCardStage({ card, content, speakCurrent, onDone }) {
 // ----------------------------------------------------------------------------
 // MATERIAL STAGE (Text, PDF, Document, Audio)
 // ----------------------------------------------------------------------------
-function MaterialStage({ resource, speakCurrent, onDone }) {
-  const content = resource.content || {};
-  const matType = content.material_type || 'other';
-  const fileUrl = resolveFileUrl(content.file_url);
-  const textContent = content.text_content || resource.description;
-
+function MaterialStage({ resource, onDone }) {
+  if (!resource.resource_id) {
+    return (
+      <div className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center font-bold text-amber-900">
+        This material is missing its learning record, so progress cannot be saved yet. Please ask your teacher for help.
+      </div>
+    );
+  }
   return (
-    <div className="space-y-6">
-      {/* Audio player */}
-      {matType === 'audio' ? (
-        <div className="mx-auto max-w-md rounded-3xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50 to-teal-50 p-8 text-center shadow-md space-y-4">
-          <span className="text-6xl block animate-bounce">🎧</span>
-          <p className="text-sm font-bold text-emerald-800">Tap below to listen and practice pronunciation!</p>
-          {fileUrl ? (
-            <audio
-              controls
-              src={fileUrl}
-              className="w-full rounded-2xl shadow-sm"
-              onEnded={onDone}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                speakCurrent(textContent || resource.title);
-                if (onDone) onDone();
-              }}
-              className="rounded-2xl bg-emerald-600 px-6 py-3 text-sm font-black text-white shadow-md hover:bg-emerald-700 active:scale-95 cursor-pointer"
-            >
-              🔊 Play Voice Guide
-            </button>
-          )}
-        </div>
-      ) : matType === 'image' || fileUrl?.match(/\.(png|jpe?g|webp|gif|svg)$/i) ? (
-        <div className="flex flex-col items-center justify-center space-y-4">
-          <img
-            src={fileUrl}
-            alt={resource.title}
-            className="max-h-80 w-auto rounded-3xl border-4 border-slate-100 object-contain shadow-lg"
-          />
-          {textContent && (
-            <div className="flex flex-col items-center gap-2">
-              <p className="max-w-xl text-center text-base font-bold text-slate-700">{textContent}</p>
-              <button
-                type="button"
-                onClick={() => speakCurrent(textContent)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200 cursor-pointer"
-              >
-                🔊 Read Text
-              </button>
-            </div>
-          )}
-        </div>
-      ) : (
-        /* Rich Text / Instruction / Explanation */
-        <div className="mx-auto max-w-2xl rounded-3xl border-2 border-indigo-100 bg-indigo-50/40 p-6 sm:p-8 space-y-4">
-          <div className="flex items-center justify-between gap-3 border-b border-indigo-100 pb-3">
-            <h3 className="text-sm font-black text-indigo-900">{resource.title}</h3>
-            {(textContent || resource.description) && (
-              <button
-                type="button"
-                onClick={() => speakCurrent(textContent || resource.description)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 active:scale-95 cursor-pointer"
-              >
-                🔊 Read Aloud
-              </button>
-            )}
-          </div>
-          <div className="prose prose-indigo max-w-none text-base sm:text-lg font-medium leading-relaxed text-slate-800 whitespace-pre-line">
-            {textContent || resource.description}
-          </div>
-          {fileUrl && (
-            <div className="pt-2">
-              <a
-                href={fileUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-indigo-700"
-              >
-                Open Attached Document 📄
-              </a>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+    <LessonResourceViewer
+      resource={{ resource_type: 'material', resource_id: resource.resource_id }}
+      onCompleted={onDone}
+    />
   );
 }
 
@@ -736,10 +659,20 @@ function MaterialStage({ resource, speakCurrent, onDone }) {
 // VIDEO STAGE (YouTube or Uploaded video)
 // ----------------------------------------------------------------------------
 function VideoStage({ resource, onDone }) {
+  // Use VideoResourceViewer for full YouTube progress tracking + resume support.
+  // resource.resource_id is always set by the legacy-transform in ChildLessonDetail.
+  if (resource.resource_id) {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <VideoResourceViewer resourceId={resource.resource_id} onCompleted={onDone} />
+      </div>
+    );
+  }
+
+  // Fallback for inline content (resource.content.video_url) if resource_id missing
   const content = resource.content || {};
   const videoUrl = content.video_url || '';
   const fileUrl = resolveFileUrl(videoUrl);
-
   const ytMatch = videoUrl.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
   const ytId = ytMatch ? ytMatch[1] : null;
 
@@ -754,17 +687,12 @@ function VideoStage({ resource, onDone }) {
           className="h-full w-full border-0"
         />
       ) : fileUrl ? (
-        <video
-          controls
-          src={fileUrl}
-          className="h-full w-full"
-          onEnded={onDone}
-        >
+        <video controls src={fileUrl} className="h-full w-full">
           Your browser does not support the video tag.
         </video>
       ) : (
         <div className="flex h-full w-full items-center justify-center text-white font-bold text-sm">
-          Video source not configured
+          This video is missing its tracking record. Please ask your teacher to fix the lesson before continuing.
         </div>
       )}
     </div>
@@ -881,7 +809,37 @@ function ActivityStage({
 
   // Drag and Drop / Put in Order Activity
   if (activityType === 'drag_and_drop') {
-    let rawItems = (config.items || []).filter((s) => typeof s === 'string' && s.trim().length > 0);
+    // Items can be plain strings OR objects {id, draggable, target}
+    const rawConfigItems = config.items || [];
+    const hasObjectItems = rawConfigItems.length > 0 && rawConfigItems[0]?.draggable !== undefined;
+
+    if (hasObjectItems) {
+      // Object format: {id, draggable: 'a', target: 'apple'} -> render as matching pairs
+      let pairs = rawConfigItems.map((item) => ({
+        left: String(item.draggable || ''),
+        right: String(item.target || ''),
+      })).filter((p) => p.left.trim().length > 0 || p.right.trim().length > 0);
+
+      if (pairs.length === 0) {
+        const cards = getLessonCardItems();
+        pairs = cards.length >= 2
+          ? cards.slice(0, 4).map((c) => ({ left: c.symbol, right: c.word || c.symbol }))
+          : [{ left: 'ሀ', right: 'ሀገር' }, { left: 'ለ', right: 'ልጅ' }];
+      }
+
+      return (
+        <InteractiveMatchingPlayer
+          pairs={pairs}
+          activityId={resource.resource_id}
+          maxScore={content.max_score || 100}
+          playSoundEffect={playSoundEffect}
+          onDone={onDone}
+        />
+      );
+    }
+
+    // String format: original ordering logic
+    let rawItems = rawConfigItems.filter((s) => typeof s === 'string' && s.trim().length > 0);
     let rawOrder = (config.correct_order || config.correctOrder || []).filter((s) => typeof s === 'string' && s.trim().length > 0);
 
     // If items were empty, auto-populate from lesson cards!
@@ -911,6 +869,7 @@ function ActivityStage({
       />
     );
   }
+
 
   // Matching Activity (e.g. Word to Picture or Letter to Word)
   if (activityType === 'matching') {
@@ -1244,10 +1203,20 @@ function InteractiveMatchingPlayer({ pairs = [], activityId, maxScore, playSound
   const [feedback, setFeedback] = useState(null);
 
   const leftItems = pairs.map((p, idx) => ({ id: idx, text: p.left || p.character || p.source }));
-  // Shuffled right column so it's a real puzzle
+  // Keep each option's original pair id for grading, but randomize display order.
   const [rightItems] = useState(() => {
     const list = pairs.map((p, idx) => ({ id: idx, text: p.right || p.target || p.word }));
-    return [...list].sort(() => Math.random() - 0.5);
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+
+    // A random shuffle can still land in the original order. For a matching
+    // game with multiple pairs, rotate once so the answers are visibly mixed.
+    if (list.length > 1 && list.every((item, index) => item.id === index)) {
+      list.push(list.shift());
+    }
+    return list;
   });
 
   const handleSelectLeft = (id) => {

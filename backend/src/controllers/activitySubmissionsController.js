@@ -99,9 +99,10 @@ async function listSubmissionsForActivity(req, res, next) {
       return res.status(404).json({ error: 'Activity not found' });
     }
 
-    let sql = `SELECT sub.*, s.full_name AS student_name
+    let sql = `SELECT sub.*, s.full_name AS student_name, s.gender AS student_gender, gl.name AS grade_level_name
                FROM activity_submissions sub
                JOIN students s ON s.id = sub.student_id
+               LEFT JOIN grade_levels gl ON gl.id = s.grade_level_id
                WHERE sub.activity_id = $1`;
     const params = [activityId];
 

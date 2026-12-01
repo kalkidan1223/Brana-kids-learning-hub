@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import axiosClient from '../../api/axiosClient';
 
 export default function ActivityPlayer({ activity, onComplete }) {
@@ -130,6 +130,17 @@ function ActivityTypePlayer({ activity, onSubmit, fetchSubmission }) {
 // ============================================
 function DragAndDropPlayer({ activity, config, onSubmit }) {
   const items = config?.items || [];
+  const answerItems = useMemo(() => {
+    const shuffled = items.map((item, index) => ({ item, index }));
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    if (shuffled.length > 1 && shuffled.every((entry, index) => entry.index === index)) {
+      shuffled.push(shuffled.shift());
+    }
+    return shuffled;
+  }, [activity.id, items]);
   const [draggedItem, setDraggedItem] = useState(null);
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
@@ -140,11 +151,28 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
   const calculateResult = (expression) => {
     try {
       // Safely evaluate simple math expressions
-      const sanitized = expression.replace(/[^0-9+\-*/().]/g, '');
+      const sanitized = String(expression || '').replace(/[^0-9+\-*/().]/g, '');
+      if (!sanitized) return NaN;
       return eval(sanitized);
     } catch {
       return NaN;
     }
+  };
+
+  const isMathItem = (item) => {
+    const targetStr = String(item.target ?? '').trim();
+    const exprSanitized = String(item.draggable ?? '').replace(/[^0-9+\-*/().]/g, '');
+    return exprSanitized.length > 0 && /^-?\d+(\.\d+)?$/.test(targetStr);
+  };
+
+  const isMatchCorrect = (item, userAnswer) => {
+    if (userAnswer == null || String(userAnswer).trim() === '') return false;
+    if (isMathItem(item)) {
+      const targetNum = Number(String(item.target).trim());
+      const userResult = calculateResult(userAnswer);
+      return Number.isFinite(userResult) && userResult === targetNum;
+    }
+    return String(userAnswer).trim().toLowerCase() === String(item.draggable ?? '').trim().toLowerCase();
   };
 
   const handleDragStart = (e, item) => {
@@ -194,16 +222,10 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
   const handleSubmit = async () => {
     setSubmitted(true);
 
-    // Calculate score based on math results
+    // Calculate score for both math expressions and text/letter drag-and-drop pairs
     let correct = 0;
     items.forEach(item => {
-      const questionResult = calculateResult(item.draggable);
-      const answerValue = parseInt(item.target);
-      const userAnswer = answers[item.target];
-      const userResult = calculateResult(userAnswer);
-
-      // Check if the user's answer matches the target answer
-      if (userResult === answerValue && questionResult === answerValue) {
+      if (isMatchCorrect(item, answers[item.target])) {
         correct++;
       }
     });
@@ -298,7 +320,7 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
 
   return (
     <div className="space-y-6">
-      <div className="bg-gradient-to-r from-green-50 to-emerald-50 rounded-2xl p-6 border-2 border-green-200 animate-gradient">
+      <div className="bg-gradient-to-r from-green-50 to-emerald-50 rounded-2xl p-6 border-2 border-green-200 animate-gradient dark:from-slate-800 dark:to-slate-800 dark:border-slate-700">
         <h3 className="text-lg font-black text-gray-800 mb-2">🎯 Drag and Drop</h3>
         <p className="text-gray-700 font-medium">{activity.instructions || 'First calculate the number then drag and drop!'}</p>
       </div>
@@ -339,15 +361,14 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
             <span>🎯</span> Answers
           </h4>
           <div className="space-y-3">
-            {items.map((item, idx) => {
-              const isMatched = answers[item.target] === item.draggable;
-              const questionResult = calculateResult(item.draggable);
-              const answerValue = parseInt(item.target);
-              const isCorrect = isMatched && questionResult === answerValue;
+            {answerItems.map(({ item, index }) => {
+              const droppedValue = answers[item.target];
+              const isMatched = droppedValue !== undefined && droppedValue !== null && droppedValue !== '';
+              const isCorrect = isMatched && isMatchCorrect(item, droppedValue);
 
               return (
                 <div
-                  key={idx}
+                  key={index}
                   onDragOver={handleDragOver}
                   onDrop={(e) => handleDrop(e, item.target)}
                   className={`h-[80px] rounded-2xl border-4 border-dashed flex items-center justify-between px-6 py-4 transition-all duration-300 ${
@@ -390,10 +411,9 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
           </h4>
           <div className="space-y-2">
             {items.map((item, idx) => {
-              const isMatched = answers[item.target] === item.draggable;
-              const questionResult = calculateResult(item.draggable);
-              const answerValue = parseInt(item.target);
-              const isCorrect = isMatched && questionResult === answerValue;
+              const droppedValue = answers[item.target];
+              const isMatched = droppedValue !== undefined && droppedValue !== null && droppedValue !== '';
+              const isCorrect = isMatched && isMatchCorrect(item, droppedValue);
 
               if (!isMatched) return null;
 
@@ -405,7 +425,7 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
                   } animate-slide-up`}
                   style={{ animationDelay: `${idx * 0.1}s` }}
                 >
-                  <span className="text-lg font-bold text-gray-700">{item.draggable}</span>
+                  <span className="text-lg font-bold text-gray-700">{droppedValue}</span>
                   <span className="text-2xl">{isCorrect ? '✓' : '✗'}</span>
                   <span className="text-lg font-bold text-gray-700">{item.target}</span>
                 </div>

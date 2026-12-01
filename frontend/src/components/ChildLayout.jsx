@@ -6,16 +6,16 @@ import { useEffect, useState } from 'react';
 import { pickVoice, readVoicePreference, writeVoicePreference } from '../hooks/useVoiceGuide';
 
 const NAV_ITEMS = [
-  { path: '/child', label: 'Home', icon: '🏠', sound: 'home' },
-  { path: '/child/courses', label: 'My Courses', icon: '📚', sound: 'books' },
-  { path: '/child/activities', label: 'Activities', icon: '🎯', sound: 'target' },
-  { path: '/child/quizzes', label: 'Quizzes', icon: '📝', sound: 'writing' },
-  { path: '/child/results', label: 'Results', icon: '🏆', sound: 'trophy' },
-  { path: '/child/questions', label: 'My Questions', icon: '🙋', sound: 'question' },
-  { path: '/child/progress', label: 'My Progress', icon: '⭐', sound: 'star' },
-  { path: '/child/achievements', label: 'Achievements', icon: '�', sound: 'medal' },
-  { path: '/child/notifications', label: 'Notifications', icon: '🔔', sound: 'bell' },
-  { path: '/child/profile', label: 'Profile', icon: '👤', sound: 'profile' },
+  { path: '/child', label: 'Home', icon: '🏠' },
+  { path: '/child/courses', label: 'Lessons', icon: '📚' },
+  { path: '/child/activities', label: 'Play', icon: '🎯' },
+  { path: '/child/progress', label: 'My Stars', icon: '⭐' },
+  { path: '/child/quizzes', label: 'Quizzes', icon: '📝' },
+  { path: '/child/results', label: 'Results', icon: '🏆' },
+  { path: '/child/achievements', label: 'Achievements', icon: '🥇' },
+  { path: '/child/questions', label: 'My Questions', icon: '🙋' },
+  { path: '/child/notifications', label: 'Notifications', icon: '🔔' },
+  { path: '/child/profile', label: 'My Profile', icon: '👤' },
 ];
 
 /** Short Amharic confirmation, spoken with the same Amharic-first voice. */
@@ -145,27 +145,12 @@ export default function ChildLayout() {
 
   const childName = child?.full_name || (user?.role === 'parent' ? 'Your Child' : 'Student');
 
-  // Keep the main navigation focused; secondary destinations live under More.
-  const navItems = [
-    { path: '/child', label: 'Home', icon: '🏠' },
-    { path: '/child/courses', label: 'Lessons', icon: '📚' },
-    { path: '/child/activities', label: 'Play', icon: '🎯' },
-    { path: '/child/progress', label: 'My stars', icon: '⭐' },
-  ];
-  const moreItems = [
-    { path: '/child/quizzes', label: 'Quizzes', icon: '📝' },
-    { path: '/child/results', label: 'Results', icon: '🏆' },
-    { path: '/child/achievements', label: 'Achievements', icon: '🏆' },
-    { path: '/child/questions', label: 'My Questions', icon: '🙋' },
-    { path: '/child/notifications', label: 'Notifications', icon: '🔔' },
-    { path: '/child/profile', label: 'Profile', icon: '👤' },
-  ];
-
   return (
-    <div className="min-h-screen flex flex-col bg-[#fffaf0] text-slate-800">
+    <div className="child-portal min-h-screen flex flex-col bg-[#fffaf0] text-slate-800 dark:bg-slate-950 dark:text-slate-100">
+      <div className="sticky top-0 z-50">
       {/* Parent Mode Top Ribbon */}
       {user?.role === 'parent' && (
-        <aside aria-label="Parent assistance controls" className="bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 text-white px-4 py-2 text-sm shadow-sm flex flex-wrap items-center justify-between gap-3 sticky top-0 z-50">
+        <aside aria-label="Parent assistance controls" className="bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 text-white px-4 py-2 text-sm shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 font-medium">
             <span className="text-lg">👨‍👩‍👧</span>
             <span>Parent guided mode: learning with <strong>{childName}</strong>{child?.grade_level_name ? ` • ${child.grade_level_name}` : ''}</span>
@@ -199,7 +184,7 @@ export default function ChildLayout() {
       )}
 
       {/* Top Navigation Bar - Child-friendly, no scrolling */}
-      <nav aria-label="Child portal navigation" className="sticky top-0 z-40 border-b border-amber-100 bg-[#fffdf8]/95 shadow-sm backdrop-blur-md">
+      <nav aria-label="Child portal navigation" className="relative z-40 border-b border-amber-100 bg-[#fffdf8]/95 shadow-sm backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95">
         <div className="max-w-7xl mx-auto px-4 py-3">
           {/* Logo and User Actions Row */}
           <div className="flex items-center justify-between mb-3">
@@ -212,7 +197,7 @@ export default function ChildLayout() {
                 <span className="text-xs font-black uppercase tracking-wider text-amber-800 block">
                   Brana Kids Hub
                 </span>
-                <h1 className="text-lg font-black text-slate-900">Learning space</h1>
+                <h1 className="text-lg font-black text-slate-900 dark:text-white">Learning space</h1>
               </div>
             </div>
 
@@ -255,9 +240,9 @@ export default function ChildLayout() {
             </div>
           </div>
 
-          {/* Navigation Links - Full width, no scrolling */}
-          <div className="flex items-center justify-center gap-2 sm:gap-3 flex-wrap">
-            {navItems.map((item) => {
+          {/* Every child destination stays visible; the grid adapts to screen width. */}
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 sm:gap-2 lg:grid-cols-5" aria-label="Learning destinations">
+            {NAV_ITEMS.map((item) => {
               const isExact = location.pathname === item.path;
               const isChild = item.path !== '/child' && location.pathname.startsWith(item.path);
               const active = isExact || isChild;
@@ -267,44 +252,26 @@ export default function ChildLayout() {
                   key={item.path}
                   to={item.path}
                   onClick={() => soundEnabled && playClickSound()}
-                  className={`
-                    relative flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all border-2
-                    ${active
-                      ? 'bg-amber-600 text-white shadow-sm border-amber-600'
-                      : 'text-slate-600 hover:bg-amber-50 hover:text-amber-900 border-transparent hover:border-amber-200'
-                    }
-                  `}
+                  className={`relative flex min-h-11 items-center justify-center gap-1.5 rounded-xl border-2 px-2 py-1.5 text-center text-xs font-extrabold transition duration-150 sm:min-h-12 sm:gap-2 sm:text-sm ${active
+                    ? 'border-amber-500 bg-amber-500 text-white shadow-md shadow-amber-200'
+                    : 'border-amber-100 bg-white text-slate-700 shadow-sm hover:-translate-y-0.5 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900 hover:shadow-md dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-amber-400 dark:hover:bg-slate-700 dark:hover:text-amber-100'
+                  }`}
                   aria-current={active ? 'page' : undefined}
                 >
-                  <span className="text-xl" aria-hidden="true">{item.icon}</span>
+                  <span className="text-lg sm:text-xl" aria-hidden="true">{item.icon}</span>
                   <span>{item.label}</span>
                   {item.path === '/child/notifications' && unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 bg-gradient-to-r from-red-500 to-pink-500 text-white text-[10px] font-black w-5 h-5 rounded-full flex items-center justify-center border-2 border-white shadow-sm animate-pulse">
+                    <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-rose-500 px-1 text-[10px] font-black text-white shadow-sm">
                       {unreadCount > 9 ? '9+' : unreadCount}
                     </span>
                   )}
                 </NavLink>
               );
             })}
-            <details className="relative">
-              <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600 transition hover:bg-purple-50 hover:text-purple-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-700">
-                <span aria-hidden="true">•••</span><span>More</span>
-              </summary>
-              <div className="absolute right-0 top-full z-50 mt-2 grid min-w-52 gap-1 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl">
-                {moreItems.map((item) => {
-                  const active = location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
-                  return (
-                    <NavLink key={item.path} to={item.path} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${active ? 'bg-purple-50 text-purple-800' : 'text-slate-600 hover:bg-slate-50'}`} aria-current={active ? 'page' : undefined}>
-                      <span aria-hidden="true">{item.icon}</span><span>{item.label}</span>
-                      {item.path === '/child/notifications' && unreadCount > 0 && <span className="ml-auto rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold text-white">{unreadCount > 9 ? '9+' : unreadCount}</span>}
-                    </NavLink>
-                  );
-                })}
-              </div>
-            </details>
           </div>
         </div>
       </nav>
+      </div>
 
       {/* Main Child View Area */}
       <main className="flex-1 max-w-7xl mx-auto px-4 py-6 w-full" role="main">
@@ -312,7 +279,7 @@ export default function ChildLayout() {
       </main>
 
       {/* Footer */}
-      <footer className="mt-auto border-t border-slate-200 bg-white py-4">
+      <footer className="mt-auto border-t border-slate-200 bg-white py-4 dark:border-slate-700 dark:bg-slate-900">
         <div className="max-w-7xl mx-auto px-4 text-center text-sm text-slate-500">
           <div className="flex items-center justify-center gap-2">
             <span className="text-lg animate-bounce">🎈</span>
