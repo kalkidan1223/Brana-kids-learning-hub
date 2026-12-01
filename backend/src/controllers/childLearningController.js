@@ -1,5 +1,10 @@
 const { query, pool } = require('../config/db');
 const { resolveStudentId, getLessonAccess, getResourceAccess, ensureLessonResources } = require('../utils/learningAccess');
+const fs = require('fs');
+const path = require('path');
+const dns = require('dns').promises;
+const net = require('net');
+const { MATERIAL_DIR } = require('../middleware/upload');
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -26,6 +31,58 @@ function calculateLessonProgress(completedRequired, totalRequired) {
 function requiredTextReadingSeconds(text) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
   return Math.min(300, Math.max(10, Math.ceil(words / 2)));
+}
+
+function isPublicIp(address) {
+  const version = net.isIP(address);
+  if (version === 4) {
+    const octets = address.split('.').map(Number);
+    const [a, b] = octets;
+    return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && octets[2] === 0) || (b === 0 && octets[2] === 2))) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0 && octets[2] === 113));
+  }
+  if (version === 6) return /^[23]/i.test(address) && !address.toLowerCase().startsWith('::ffff:');
+  return false;
+}
+
+async function fetchPublicPdf(urlString) {
+  let currentUrl = new URL(urlString);
+  for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
+    if (currentUrl.protocol !== 'https:' || currentUrl.username || currentUrl.password ||
+        currentUrl.hostname === 'localhost' || currentUrl.hostname.endsWith('.localhost') ||
+        currentUrl.hostname.endsWith('.local') || net.isIP(currentUrl.hostname)) {
+      throw new Error('PDF URL is not an allowed public HTTPS address.');
+    }
+    const addresses = await dns.lookup(currentUrl.hostname, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some(({ address }) => !isPublicIp(address))) {
+      throw new Error('PDF host resolves to a restricted network address.');
+    }
+    const response = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(45000),
+      headers: { Accept: 'application/pdf, application/octet-stream;q=0.9' },
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (!location || redirectCount === 3) throw new Error('PDF server redirected too many times.');
+      await response.body?.cancel();
+      currentUrl = new URL(location, currentUrl);
+      continue;
+    }
+    if (!response.ok) throw new Error(`PDF server responded with ${response.status}.`);
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (contentLength > 40 * 1024 * 1024) throw new Error('PDF exceeds the 40 MB preview limit.');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > 40 * 1024 * 1024) throw new Error('PDF exceeds the 40 MB preview limit.');
+    if (bytes.subarray(0, 5).toString('ascii') !== '%PDF-') throw new Error('The linked file is not a readable PDF.');
+    return bytes;
+  }
+  throw new Error('Unable to load PDF.');
 }
 
 /**
@@ -747,6 +804,57 @@ function mergeWatchIntervals(intervals) {
   return Math.round(totalSeconds);
 }
 
+// GET /api/child/learning/resources/material/:materialId/pdf
+// Proxy public HTTPS PDFs to avoid third-party CORS failures in PDF.js.
+async function getMaterialPdf(req, res, next) {
+  try {
+    const studentId = await getStudentId(req);
+    if (!studentId) return res.status(403).json({ error: 'Student access required' });
+    const { materialId } = req.params;
+    const access = await getResourceAccess(studentId, 'material', materialId);
+    if (!access.exists) return res.status(404).json({ error: 'Material not found' });
+    if (access.isLocked) return res.status(403).json({ error: 'This lesson is locked.', code: 'RESOURCE_LOCKED' });
+
+    const result = await query('SELECT type, file_url FROM learning_materials WHERE id = $1', [materialId]);
+    const material = result.rows[0];
+    if (!material || (String(material.type).toLowerCase() !== 'pdf' && !/\.pdf(?:$|\?)/i.test(material.file_url || ''))) {
+      return res.status(404).json({ error: 'PDF document not found' });
+    }
+
+    let bytes;
+    const uploadMatch = String(material.file_url || '').match(/^\/uploads\/materials\/([^/]+)$/);
+    if (uploadMatch) {
+      const fileName = path.basename(decodeURIComponent(uploadMatch[1]));
+      const root = path.resolve(MATERIAL_DIR);
+      const filePath = path.resolve(root, fileName);
+      if (!filePath.startsWith(`${root}${path.sep}`) || !fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'The uploaded PDF file is unavailable.' });
+      }
+      bytes = await fs.promises.readFile(filePath);
+    } else {
+      bytes = await fetchPublicPdf(material.file_url);
+    }
+    if (bytes.length > 40 * 1024 * 1024 || bytes.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return res.status(415).json({ error: 'This file cannot be previewed as a PDF.' });
+    }
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Length': String(bytes.length),
+      'Cache-Control': 'private, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.send(bytes);
+  } catch (err) {
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      return res.status(504).json({ error: 'The PDF took too long to load. Please try again.' });
+    }
+    if (/not an allowed|restricted network|redirected too many|not a readable PDF|preview limit|responded with/.test(err.message)) {
+      return res.status(502).json({ error: 'The linked PDF could not be safely loaded. Ask your teacher to upload the PDF directly.' });
+    }
+    return next(err);
+  }
+}
+
 // POST /api/child/progress/video/:videoId
 // Update video watching progress
 // ============================================================================
@@ -1346,6 +1454,7 @@ module.exports = {
   getCourseOverview,
   getLessonJourney,
   getResourceDetail,
+  getMaterialPdf,
   updateVideoProgress,
   updateMaterialProgress,
   completeActivity,

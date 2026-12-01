@@ -495,7 +495,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
 
         {isPdf && fileUrl && <div ref={readerRef}>
           <PdfMaterialReader
-            url={fileUrl}
+            resourceId={resourceId}
             title={material.title || 'PDF reading'}
             readPages={readPages}
             onVisiblePage={reportVisiblePdfPage}
@@ -527,7 +527,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
           </div>)}
         </div>}
         {!fileUrl && !textContent && !material.metadata?.cards && <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-8 text-center font-bold text-amber-900">Material content is not available. Please ask your teacher for help.</div>}
-        {readerError && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-bold text-amber-900">{readerError}</div>}
+        {readerError && !isPdf && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-bold text-amber-900">{readerError}</div>}
       </section>
 
       <section className="rounded-2xl border-2 border-gray-200 bg-white p-6">
@@ -541,7 +541,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
   );
 }
 
-function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
+function PdfMaterialReader({ resourceId, title, readPages, onVisiblePage, onError }) {
   const containerRef = useRef(null);
   const [pages, setPages] = useState([]);
   const [error, setError] = useState(false);
@@ -554,14 +554,16 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
     setPages([]);
     setError(false);
     setRendered(false);
-    pdfjsLib.getDocument(url).promise.then(async (pdf) => {
+    axiosClient.get(`/child/learning/resources/material/${resourceId}/pdf`, { responseType: 'arraybuffer' })
+      .then((response) => pdfjsLib.getDocument({ data: new Uint8Array(response.data) }).promise)
+      .then((pdf) => {
       pdfDocument = pdf;
       pdfRef.current = pdf;
       if (cancelled) return;
       setPages(Array.from({ length: pdf.numPages }, (_, index) => index + 1));
     }).catch(() => { if (!cancelled) { setError(true); onError(); } });
     return () => { cancelled = true; pdfRef.current = null; pdfDocument?.destroy(); };
-  }, [url]);
+  }, [resourceId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -580,7 +582,7 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
       await page.render({ canvasContext: context, viewport }).promise;
     })).then(() => { if (!cancelled) setRendered(true); }).catch(() => { if (!cancelled) { setError(true); onError(); } });
     return () => { cancelled = true; };
-  }, [pages, url]);
+  }, [pages, resourceId]);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -594,7 +596,7 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
           onVisiblePage(pageNumber, pages.length);
         } else visiblePages.delete(pageNumber);
       }
-    }, { root, threshold: 0.6 });
+    }, { root, threshold: 0.35 });
     root.querySelectorAll('[data-pdf-page]').forEach((node) => observer.observe(node));
     const timer = window.setInterval(() => {
       if (document.hidden) return;

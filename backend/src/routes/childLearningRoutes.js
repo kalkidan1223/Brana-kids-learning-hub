@@ -6,6 +6,7 @@ const {
   getCourseOverview,
   getLessonJourney,
   getResourceDetail,
+  getMaterialPdf,
   updateVideoProgress,
   updateMaterialProgress,
   completeActivity,
@@ -27,6 +28,7 @@ router.get('/lessons/:lessonId', getLessonJourney);
 
 // Resource details
 router.get('/resources/:resourceType/:resourceId', getResourceDetail);
+router.get('/resources/material/:materialId/pdf', getMaterialPdf);
 
 // Progress tracking
 router.post('/progress/video/:videoId', updateVideoProgress);
