@@ -20,7 +20,12 @@ async function getStudentId(req) {
  */
 function calculateLessonProgress(completedRequired, totalRequired) {
   if (totalRequired === 0) return 100;
-  return Math.round((completedRequired / totalRequired) * 100);
+  return Math.min(100, Math.max(0, Math.round((completedRequired / totalRequired) * 100)));
+}
+
+function requiredTextReadingSeconds(text) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+  return Math.min(300, Math.max(10, Math.ceil(words / 2)));
 }
 
 /**
@@ -613,9 +618,26 @@ async function getResourceDetail(req, res, next) {
         watch_percentage: 0,
         current_position_seconds: 0,
         completed: false,
-        required_percentage: Number(resource?.completion_threshold) || 90
+        required_percentage: 100
        };
-       if (progress) progress.required_percentage = Number(resource?.completion_threshold) || progress.required_percentage || 90;
+      const intervalsResult = await query(
+        `SELECT start_seconds, end_seconds FROM student_video_watch_intervals
+         WHERE student_id = $1 AND video_id = $2`,
+        [studentId, resourceId]
+      );
+      const duration = Math.max(1, Number(resource?.duration_seconds) || Number(progress.duration_seconds) || 1);
+      const watchedSeconds = mergeWatchIntervals(intervalsResult.rows);
+      const completed = watchedSeconds >= Math.max(1, duration);
+      progress = {
+        ...progress,
+        duration_seconds: duration,
+        watched_seconds: watchedSeconds,
+        watch_percentage: Math.min(100, Math.floor((watchedSeconds / duration) * 100)),
+        progress_percentage: Math.min(100, Math.floor((watchedSeconds / duration) * 100)),
+        completed,
+        required_percentage: 100,
+        status: completed ? 'completed' : watchedSeconds > 0 ? 'in_progress' : 'not_started',
+      };
     } else if (resourceType === 'material') {
       const materialResult = await query('SELECT * FROM learning_materials WHERE id = $1', [resourceId]);
       resource = materialResult.rows[0];
@@ -629,8 +651,50 @@ async function getResourceDetail(req, res, next) {
         pages_viewed: 0,
         total_pages: 1,
         completed: false,
-        required_percentage: 80
+        required_percentage: 100
       };
+      const readingResult = await query(
+        `SELECT segment_key, active_seconds, scroll_complete
+         FROM student_material_reading_segments
+         WHERE student_id = $1 AND material_id = $2`,
+        [studentId, resourceId]
+      );
+      progress.reading_segments = readingResult.rows;
+      progress.read_pages = readingResult.rows
+        .filter(row => row.segment_key.startsWith('pdf:') && Number.isInteger(Number(row.segment_key.slice(4))) && Number(row.active_seconds) >= 10)
+        .map(row => Number(row.segment_key.slice(4)));
+      progress.read_seconds = Number(readingResult.rows.find(row => row.segment_key === 'text')?.active_seconds || 0);
+      progress.required_read_seconds = requiredTextReadingSeconds(resource.content);
+      const materialType = String(resource.type || '').toLowerCase();
+      const isPdf = materialType === 'pdf' || /\.pdf(?:$|\?)/i.test(resource.file_url || '');
+      const hasText = !isPdf && String(resource.content || '').trim().length > 0;
+      const textSegment = readingResult.rows.find(row => row.segment_key === 'text');
+      const imageSegment = readingResult.rows.find(row => row.segment_key === 'image');
+      const audioSegment = readingResult.rows.find(row => row.segment_key === 'audio');
+      const documentSegment = readingResult.rows.find(row => row.segment_key === 'document');
+      const textComplete = !hasText || !!(textSegment && Number(textSegment.active_seconds) >= progress.required_read_seconds && textSegment.scroll_complete);
+      if (isPdf) {
+        const pageCount = Math.max(0, Number(progress.total_pages) || 0);
+        const pages = new Set(progress.read_pages.filter(page => page <= pageCount));
+        progress.completed = pageCount > 0 && pages.size >= pageCount && textComplete;
+        progress.read_pages = [...pages];
+        progress.view_percentage = progress.completed ? 100 : pageCount ? Math.min(99, Math.floor((pages.size / pageCount) * 100)) : 0;
+      } else if (hasText) {
+        progress.completed = textComplete;
+        progress.view_percentage = textComplete ? 100 : Math.min(99, Math.floor((progress.read_seconds / progress.required_read_seconds) * 100));
+      } else if (materialType === 'image') {
+        progress.completed = Number(imageSegment?.active_seconds || 0) >= 10;
+        progress.view_percentage = progress.completed ? 100 : Math.min(99, Number(imageSegment?.active_seconds || 0) * 10);
+      } else if (materialType === 'audio') {
+        progress.completed = Number(audioSegment?.active_seconds || 0) >= 10;
+        progress.view_percentage = progress.completed ? 100 : Math.min(99, Number(audioSegment?.active_seconds || 0) * 10);
+      } else {
+        progress.completed = Number(documentSegment?.active_seconds || 0) >= 30;
+        progress.view_percentage = progress.completed ? 100 : Math.min(99, Math.floor((Number(documentSegment?.active_seconds || 0) / 30) * 100));
+      }
+      progress.required_page_seconds = 10;
+      progress.required_percentage = 100;
+      progress.status = progress.completed ? 'completed' : (progress.view_percentage > 0 ? 'in_progress' : 'not_started');
     } else if (resourceType === 'activity') {
       const activityResult = await query('SELECT * FROM activities WHERE id = $1', [resourceId]);
       resource = activityResult.rows[0];
@@ -708,8 +772,10 @@ async function updateVideoProgress(req, res, next) {
     const videoRes = await query('SELECT duration_seconds, completion_threshold FROM videos WHERE id = $1', [videoId]);
     const clientDuration = Math.max(1, Number(duration_seconds) || 0);
     const storedDuration = Math.max(0, Number(videoRes.rows[0]?.duration_seconds) || 0);
-    const effectiveDuration = Math.max(1, clientDuration, storedDuration);
-    const requiredThreshold = Number(videoRes.rows[0]?.completion_threshold) || 90;
+    const effectiveDuration = Math.round(Math.max(1, clientDuration, storedDuration));
+    // Lessons require the student to watch the whole video. The former 90%
+    // threshold allowed the next step to unlock before the ending.
+    const requiredThreshold = 100;
 
     // Record only a GENUINE watched interval: the delta between consecutive
     // playback positions while the video was actually playing. Seeking forward
@@ -736,8 +802,8 @@ async function updateVideoProgress(req, res, next) {
       [studentId, videoId]
     );
     const uniqueWatched = mergeWatchIntervals(intervalsRes.rows);
-    const watchPct = Math.min(100, Math.round((uniqueWatched / effectiveDuration) * 100));
-    const isCompleted = watchPct >= requiredThreshold;
+    const watchPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
+    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration);
     const status = isCompleted ? 'completed' : uniqueWatched > 0 ? 'in_progress' : 'not_started';
     const lastPosition = Math.round(Number(current_position_seconds ?? to) || 0);
 
@@ -756,18 +822,18 @@ async function updateVideoProgress(req, res, next) {
           duration_seconds = GREATEST(student_video_progress.duration_seconds, EXCLUDED.duration_seconds),
           watched_seconds = GREATEST(student_video_progress.watched_seconds, EXCLUDED.watched_seconds),
           last_position_seconds = EXCLUDED.last_position_seconds,
-          progress_percentage = GREATEST(student_video_progress.progress_percentage, EXCLUDED.progress_percentage),
-          watch_percentage = GREATEST(student_video_progress.watch_percentage, EXCLUDED.watch_percentage),
+          progress_percentage = EXCLUDED.progress_percentage,
+          watch_percentage = EXCLUDED.watch_percentage,
           current_position_seconds = EXCLUDED.current_position_seconds,
-          status = CASE WHEN student_video_progress.status = 'completed' THEN 'completed' ELSE EXCLUDED.status END,
-          completed = student_video_progress.completed OR EXCLUDED.completed,
+          status = EXCLUDED.status,
+          completed = EXCLUDED.completed,
           required_percentage = EXCLUDED.required_percentage,
           last_watched_at = now(),
           updated_at = now()`,
         [studentId, videoId, effectiveDuration, uniqueWatched, lastPosition, watchPct, status, watchPct, lastPosition, isCompleted, requiredThreshold]
       );
 
-      await updateResourceProgressFromVideo(client, studentId, videoId, isCompleted);
+      await updateResourceProgressFromVideo(client, studentId, videoId, isCompleted, watchPct);
       await updateLearningStreak(client, studentId);
 
       await client.query('COMMIT');
@@ -794,7 +860,7 @@ async function updateVideoProgress(req, res, next) {
   }
 }
 
-async function updateResourceProgressFromVideo(client, studentId, videoId, completed) {
+async function updateResourceProgressFromVideo(client, studentId, videoId, completed, progressPercentage = completed ? 100 : 0) {
   // Find the lesson_resource entry for this video
   const resourceResult = await client.query(
     'SELECT id, lesson_id FROM lesson_resources WHERE resource_type = $1 AND resource_id = $2',
@@ -805,7 +871,6 @@ async function updateResourceProgressFromVideo(client, studentId, videoId, compl
   
   const lessonResource = resourceResult.rows[0];
   const status = completed ? 'completed' : 'in_progress';
-  const progressPercentage = completed ? 100 : 0;
   
   await client.query(
     `INSERT INTO student_resource_progress (
@@ -841,7 +906,7 @@ async function updateMaterialProgress(req, res, next) {
     }
     
     const { materialId } = req.params;
-    const { pages_viewed, total_pages, view_percentage } = req.body;
+    const { reading_key: readingKey, total_pages: suppliedTotalPages, scroll_complete: scrollComplete } = req.body;
 
     const access = await getResourceAccess(studentId, 'material', materialId);
     if (!access.exists) {
@@ -851,32 +916,109 @@ async function updateMaterialProgress(req, res, next) {
       return res.status(403).json({ error: 'This step is locked.', code: 'RESOURCE_LOCKED' });
     }
 
-    // Completion is derived from real reading/viewing rather than a
-    // client-supplied flag: PDFs need 80% of pages, audio needs 90% listened.
-    const pages = Math.max(0, Number(pages_viewed) || 0);
-    const total = Math.max(0, Number(total_pages) || 0);
-    let viewPct = 0;
-    let isCompleted = false;
-    let requiredPct = 100;
-    if (total > 1) {
-      viewPct = Math.min(100, Math.round((Math.max(1, pages) / total) * 100));
-      isCompleted = viewPct >= 80;
-      requiredPct = 80;
-    } else if (view_percentage != null) {
-      viewPct = Math.min(100, Math.max(0, Number(view_percentage) || 0));
-      isCompleted = viewPct >= 90;
-      requiredPct = 90;
+    const materialResult = await query(
+      'SELECT id, type, file_url, content FROM learning_materials WHERE id = $1',
+      [materialId]
+    );
+    const material = materialResult.rows[0];
+    if (!material) return res.status(404).json({ error: 'Material not found' });
+
+    const type = String(material.type || '').toLowerCase();
+    const isPdf = type === 'pdf' || /\.pdf(?:$|\?)/i.test(material.file_url || '');
+    const hasText = !isPdf && String(material.content || '').trim().length > 0;
+    const totalPages = Number(suppliedTotalPages);
+    const key = String(readingKey || '');
+    let validKey = false;
+    if (isPdf) {
+      const match = key.match(/^pdf:(\d+)$/);
+      validKey = Number.isInteger(totalPages) && totalPages > 0 && totalPages <= 1000 &&
+        !!match && Number(match[1]) >= 1 && Number(match[1]) <= totalPages;
+    } else if (hasText) {
+      validKey = key === 'text';
+    } else if (type === 'image') {
+      validKey = key === 'image';
+    } else if (type === 'audio') {
+      validKey = key === 'audio';
     } else {
-      // images / documents / other: opening the viewer is sufficient
-      viewPct = 100;
-      isCompleted = true;
+      validKey = key === 'document';
     }
-    const status = isCompleted ? 'completed' : viewPct > 0 ? 'in_progress' : 'not_started';
+    if (!validKey) {
+      return res.status(400).json({
+        error: 'Progress must come from the in-lesson reader while the content is visible.',
+        code: 'READING_HEARTBEAT_REQUIRED',
+      });
+    }
 
     let materialProgress = null;
+    let readSegments = [];
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      await client.query(
+        `INSERT INTO student_material_reading_segments (
+           student_id, material_id, segment_key, active_seconds, scroll_complete,
+           last_heartbeat_at, updated_at
+         ) VALUES ($1, $2, $3, 0, $4, now(), now())
+         ON CONFLICT (student_id, material_id, segment_key)
+         DO UPDATE SET
+           active_seconds = LEAST(3600, student_material_reading_segments.active_seconds +
+             LEAST(10, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - student_material_reading_segments.last_heartbeat_at)))::int))),
+           scroll_complete = student_material_reading_segments.scroll_complete OR EXCLUDED.scroll_complete,
+           last_heartbeat_at = now(),
+           updated_at = now()`,
+        [studentId, materialId, key, !!scrollComplete]
+      );
+
+      const segmentsResult = await client.query(
+        `SELECT segment_key, active_seconds, scroll_complete
+         FROM student_material_reading_segments
+         WHERE student_id = $1 AND material_id = $2`,
+        [studentId, materialId]
+      );
+      readSegments = segmentsResult.rows;
+      const completedPages = new Set(readSegments
+        .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= 10)
+        .map(segment => Number(segment.segment_key.slice(4)))
+        .filter(page => Number.isInteger(page) && page > 0 && page <= totalPages));
+      const textSegment = readSegments.find(segment => segment.segment_key === 'text');
+      const imageSegment = readSegments.find(segment => segment.segment_key === 'image');
+      const audioSegment = readSegments.find(segment => segment.segment_key === 'audio');
+      const documentSegment = readSegments.find(segment => segment.segment_key === 'document');
+      const requiredReadSeconds = requiredTextReadingSeconds(material.content);
+      const textComplete = !hasText || !!(textSegment && Number(textSegment.active_seconds) >= requiredReadSeconds && textSegment.scroll_complete);
+      let viewPct = 0;
+      let pages = 0;
+      let effectiveTotalPages = 1;
+      let isCompleted = false;
+      let requiredPct = 100;
+
+      if (isPdf) {
+        pages = completedPages.size;
+        effectiveTotalPages = totalPages;
+        const pagePct = Math.min(100, Math.floor((pages / effectiveTotalPages) * 100));
+        const pdfComplete = pages >= effectiveTotalPages;
+        viewPct = pdfComplete ? 100 : pagePct;
+        isCompleted = pdfComplete && textComplete;
+      } else if (hasText) {
+        const seconds = Number(textSegment?.active_seconds || 0);
+        viewPct = textComplete ? 100 : Math.min(99, Math.floor((seconds / requiredReadSeconds) * 100));
+        isCompleted = textComplete;
+      } else if (type === 'image') {
+        const seconds = Number(imageSegment?.active_seconds || 0);
+        viewPct = Math.min(99, Math.floor((seconds / 10) * 100));
+        isCompleted = seconds >= 10;
+      } else if (type === 'audio') {
+        const seconds = Number(audioSegment?.active_seconds || 0);
+        viewPct = Math.min(99, Math.floor((seconds / 10) * 100));
+        isCompleted = seconds >= 10;
+      } else {
+        const seconds = Number(documentSegment?.active_seconds || 0);
+        viewPct = Math.min(99, Math.floor((seconds / 30) * 100));
+        isCompleted = seconds >= 30;
+      }
+      const status = isCompleted ? 'completed' : viewPct > 0 ? 'in_progress' : 'not_started';
+      const totalForStorage = isPdf ? effectiveTotalPages : 1;
 
       const result = await client.query(
         `INSERT INTO student_material_progress (
@@ -885,21 +1027,21 @@ async function updateMaterialProgress(req, res, next) {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
         ON CONFLICT (student_id, material_id)
         DO UPDATE SET
-          pages_viewed = GREATEST(student_material_progress.pages_viewed, EXCLUDED.pages_viewed),
+          pages_viewed = EXCLUDED.pages_viewed,
           total_pages = EXCLUDED.total_pages,
-          view_percentage = GREATEST(student_material_progress.view_percentage, EXCLUDED.view_percentage),
-          progress_percentage = GREATEST(student_material_progress.progress_percentage, EXCLUDED.progress_percentage),
-          completed = student_material_progress.completed OR EXCLUDED.completed,
-          status = CASE WHEN student_material_progress.status = 'completed' THEN 'completed' ELSE EXCLUDED.status END,
+          view_percentage = EXCLUDED.view_percentage,
+          progress_percentage = EXCLUDED.progress_percentage,
+          completed = EXCLUDED.completed,
+          status = EXCLUDED.status,
           last_viewed_at = now(),
           updated_at = now()
         RETURNING *`,
-        [studentId, materialId, pages, total || 1, viewPct, viewPct, isCompleted, status]
+        [studentId, materialId, pages, totalForStorage, viewPct, viewPct, isCompleted, status]
       );
 
       materialProgress = result.rows[0];
 
-      await updateResourceProgressFromMaterial(client, studentId, materialId, isCompleted);
+      await updateResourceProgressFromMaterial(client, studentId, materialId, isCompleted, viewPct);
       await updateLearningStreak(client, studentId);
 
       await client.query('COMMIT');
@@ -917,6 +1059,12 @@ async function updateMaterialProgress(req, res, next) {
         view_percentage: viewPct,
         completed: isCompleted,
         required_percentage: requiredPct,
+        read_pages: readSegments
+          .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= 10)
+          .map(segment => Number(segment.segment_key.slice(4))),
+        read_seconds: Number(readSegments.find(segment => segment.segment_key === 'text')?.active_seconds || 0),
+        required_read_seconds: requiredTextReadingSeconds(material.content),
+        required_page_seconds: 10,
       },
     });
   } catch (err) {
@@ -924,7 +1072,7 @@ async function updateMaterialProgress(req, res, next) {
   }
 }
 
-async function updateResourceProgressFromMaterial(client, studentId, materialId, completed) {
+async function updateResourceProgressFromMaterial(client, studentId, materialId, completed, progressPercentage = completed ? 100 : 0) {
   const resourceResult = await client.query(
     'SELECT id, lesson_id FROM lesson_resources WHERE resource_type = $1 AND resource_id = $2',
     ['material', materialId]
@@ -934,7 +1082,6 @@ async function updateResourceProgressFromMaterial(client, studentId, materialId,
   
   const lessonResource = resourceResult.rows[0];
   const status = completed ? 'completed' : 'in_progress';
-  const progressPercentage = completed ? 100 : 0;
   
   await client.query(
     `INSERT INTO student_resource_progress (

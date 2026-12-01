@@ -770,6 +770,8 @@ export default function InstructorLessonDetail() {
         onClose={() => setModal({ type: null, item: null })}
         lessonId={lessonParam}
         activity={modal.item}
+        courseTitle={lesson.course_title || ''}
+        subjectName={lesson.subject_name || ''}
         onSaved={load}
       />
       <QuizBuilder

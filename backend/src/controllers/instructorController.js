@@ -948,7 +948,8 @@ async function listSubmissions(req, res, next) {
          sub.submission_text,
          sub.submitted_by,
          s.full_name AS student_name,
-         s.grade AS student_grade,
+         s.gender AS student_gender,
+         gl.name AS student_grade,
          s.section AS student_section,
          a.title AS activity_title,
          a.activity_type,
@@ -960,13 +961,22 @@ async function listSubmissions(req, res, next) {
        FROM activity_submissions sub
        JOIN activities a ON a.id = sub.activity_id
        JOIN students s ON s.id = sub.student_id
+       LEFT JOIN grade_levels gl ON gl.id = s.grade_level_id
        JOIN lessons l ON l.id = a.lesson_id
        JOIN courses c ON c.id = l.course_id
-       WHERE c.id IN (
-         SELECT course_id FROM instructor_assignments
-         WHERE instructor_id = $1 AND status = 'active'
+       WHERE (
+         c.instructor_id = $1
+         OR c.id IN (
+           SELECT course_id FROM instructor_assignments
+           WHERE instructor_id = $1 AND status = 'active'
+         )
        )
-         AND ($2::varchar IS NULL OR sub.status::varchar = $2)
+         AND (
+           $2::varchar IS NULL
+           OR ($2 = 'pending' AND sub.status::varchar = 'pending')
+           OR ($2 IN ('reviewed', 'graded') AND sub.status::varchar IN ('graded', 'reviewed'))
+           OR sub.status::varchar = $2
+         )
          AND ($3::int IS NULL OR c.id = $3)
          AND ($4::int IS NULL OR a.id = $4)
          AND ($5::varchar IS NULL OR s.full_name ILIKE '%' || $5 || '%' OR a.title ILIKE '%' || $5 || '%')

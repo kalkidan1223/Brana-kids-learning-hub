@@ -1,7 +1,11 @@
-﻿import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import axiosClient from '../../api/axiosClient';
 import { resolveFileUrl } from '../../utils/fileUrl';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 // ============================================
 // HELPERS
@@ -47,7 +51,7 @@ function useGenuineWatch(resourceId, onCompleted) {
     watched_seconds: 0,
     duration_seconds: 0,
     current_position_seconds: 0,
-    required_percentage: 90,
+    required_percentage: 100,
     completed: false,
   });
   const accStartRef = useRef(null);
@@ -63,7 +67,7 @@ function useGenuineWatch(resourceId, onCompleted) {
   }, []);
 
   const send = useCallback(async (from, to, current, duration) => {
-    if (!(to > from)) return;
+    if (!(to >= from)) return;
     try {
       const { data } = await axiosClient.post(`/child/learning/progress/video/${resourceId}`, {
         current_position_seconds: current,
@@ -91,9 +95,25 @@ function useGenuineWatch(resourceId, onCompleted) {
     }
   }, [send]);
 
+  const flush = useCallback((current, duration) => {
+    const start = accStartRef.current;
+    accStartRef.current = null;
+    if (!Number.isFinite(current) || !Number.isFinite(duration) || duration <= 0) return;
+    if (start != null) {
+      const delta = current - start;
+      if (delta > 0 && delta <= 15) {
+        send(start, current, current, duration);
+        return;
+      }
+    }
+    if (current > 0) {
+      send(current, current, current, duration);
+    }
+  }, [send]);
+
   const reset = useCallback(() => { accStartRef.current = null; }, []);
 
-  return { progress, setProgress, tick, reset };
+  return { progress, setProgress, tick, flush, reset };
 }
 
 export default function LessonResourceViewer({ resource, onCompleted }) {
@@ -115,14 +135,18 @@ export default function LessonResourceViewer({ resource, onCompleted }) {
 // ============================================
 // VIDEO RESOURCE VIEWER
 // ============================================
-function VideoResourceViewer({ resourceId, onCompleted }) {
+export function VideoResourceViewer({ resourceId, onCompleted }) {
   const [videoData, setVideoData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const { progress, setProgress, tick, reset } = useGenuineWatch(resourceId, onCompleted);
+  const { progress, setProgress, tick, flush, reset } = useGenuineWatch(resourceId, onCompleted);
   const ytPlayerRef = useRef(null);
   const ytTimerRef = useRef(null);
+  const nativeSeekedRef = useRef(false);
 
-  useEffect(() => { fetchVideoDetails(); }, [resourceId]);
+  useEffect(() => {
+    nativeSeekedRef.current = false;
+    fetchVideoDetails();
+  }, [resourceId]);
 
   // Reset the on-screen percentage when switching videos.
   useEffect(() => { reset(); }, [resourceId, reset]);
@@ -147,34 +171,65 @@ function VideoResourceViewer({ resourceId, onCompleted }) {
   const isNative = isUpload || isDirectVideo;
 
   // --- Native uploaded video ---
+  const handleNativeLoadedMetadata = (e) => {
+    if (nativeSeekedRef.current) return;
+    nativeSeekedRef.current = true;
+    const resumePos = Number(videoData?.progress?.current_position_seconds ?? videoData?.progress?.last_position_seconds ?? 0);
+    if (resumePos > 0 && e.target.duration > resumePos) {
+      e.target.currentTime = resumePos;
+    }
+  };
+
   const handleNativeTimeUpdate = (e) => {
     const v = e.target;
     if (v.duration > 0) tick(v.currentTime, v.duration, !v.paused);
+  };
+
+  const handleNativePauseOrEnd = (e) => {
+    const v = e.target;
+    if (v.duration > 0) {
+      flush(v.currentTime, v.duration);
+    } else {
+      reset();
+    }
   };
 
   // --- YouTube player (real playback time, not iframe presence) ---
   useEffect(() => {
     if (!isYouTube || !videoData?.resource?.video_url) return undefined;
     let cancelled = false;
+    const savedStart = Math.floor(
+      videoData?.progress?.current_position_seconds ??
+      videoData?.progress?.last_position_seconds ??
+      0
+    );
 
     loadYouTubeApi().then((YT) => {
       if (cancelled || !YT) return;
       const id = getYouTubeId(videoData.resource.video_url);
       ytPlayerRef.current = new YT.Player('yt-player-' + resourceId, {
         videoId: id,
-        playerVars: { rel: 0, modestbranding: 1, start: Math.floor(progress.current_position_seconds || 0) },
+        playerVars: { rel: 0, modestbranding: 1, start: savedStart },
         events: {
           onStateChange: (event) => {
             if (event.data === 1) {
+              if (ytTimerRef.current) clearInterval(ytTimerRef.current);
               ytTimerRef.current = setInterval(() => {
                 const player = ytPlayerRef.current;
                 if (!player || typeof player.getCurrentTime !== 'function') return;
                 tick(player.getCurrentTime(), player.getDuration(), true);
               }, 3000);
-            } else if (ytTimerRef.current) {
-              clearInterval(ytTimerRef.current);
-              ytTimerRef.current = null;
-              reset();
+            } else {
+              if (ytTimerRef.current) {
+                clearInterval(ytTimerRef.current);
+                ytTimerRef.current = null;
+              }
+              const player = ytPlayerRef.current;
+              if ((event.data === 2 || event.data === 0) && player && typeof player.getCurrentTime === 'function') {
+                flush(player.getCurrentTime(), player.getDuration());
+              } else {
+                reset();
+              }
             }
           },
         },
@@ -183,9 +238,18 @@ function VideoResourceViewer({ resourceId, onCompleted }) {
 
     return () => {
       cancelled = true;
-      if (ytTimerRef.current) clearInterval(ytTimerRef.current);
-      if (ytPlayerRef.current && typeof ytPlayerRef.current.destroy === 'function') {
-        ytPlayerRef.current.destroy();
+      if (ytTimerRef.current) {
+        clearInterval(ytTimerRef.current);
+        ytTimerRef.current = null;
+      }
+      const player = ytPlayerRef.current;
+      if (player && typeof player.getCurrentTime === 'function') {
+        try {
+          flush(player.getCurrentTime(), player.getDuration());
+        } catch (e) {}
+      }
+      if (player && typeof player.destroy === 'function') {
+        player.destroy();
       }
     };
   }, [isYouTube, resourceId, videoData?.resource?.video_url]);
@@ -227,8 +291,8 @@ function VideoResourceViewer({ resourceId, onCompleted }) {
     return <div className="text-center py-8"><div className="text-4xl animate-bounce">📺</div></div>;
   }
 
-  const required = progress.required_percentage || 90;
-  const isComplete = progress.completed || progress.watch_percentage >= required;
+  const required = progress.required_percentage || 100;
+  const isComplete = progress.completed === true;
   const pct = Math.min(100, Math.round(progress.watch_percentage || 0));
   // Uploaded videos are stored as `/uploads/...`; resolve against the API origin.
   const videoSrc = resolveFileUrl(videoData?.resource?.video_url || '');
@@ -252,8 +316,10 @@ function VideoResourceViewer({ resourceId, onCompleted }) {
               controls
               className="w-full h-full"
               src={videoSrc}
+              onLoadedMetadata={handleNativeLoadedMetadata}
               onTimeUpdate={handleNativeTimeUpdate}
-              onPause={reset}
+              onPause={handleNativePauseOrEnd}
+              onEnded={handleNativePauseOrEnd}
               onSeeking={reset}
             >
               Your browser does not support the video tag.
@@ -292,7 +358,7 @@ function VideoResourceViewer({ resourceId, onCompleted }) {
         ) : (
           <div className="bg-green-50 border-2 border-green-200 rounded-xl p-4 text-center">
             <p className="text-sm font-bold text-green-700">
-              Watch at least {required}% of the video to continue. Watching is counted only while it really plays.
+              Watch the whole video to continue. It counts only while the video is really playing.
             </p>
           </div>
         )}
@@ -308,228 +374,247 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
   const [loading, setLoading] = useState(true);
   const [viewPct, setViewPct] = useState(0);
   const [completed, setCompleted] = useState(false);
+  const [readPages, setReadPages] = useState([]);
+  const [textReadSeconds, setTextReadSeconds] = useState(0);
+  const [requiredTextSeconds, setRequiredTextSeconds] = useState(0);
+  const [readerError, setReaderError] = useState('');
+  const [textAtBottom, setTextAtBottom] = useState(false);
+  const readerRef = useRef(null);
+  const bottomRef = useRef(false);
+  const completedRef = useRef(false);
+  const onCompletedRef = useRef(onCompleted);
   const listenedRef = useRef(0);
   const lastTimeRef = useRef(0);
   const reportedRef = useRef(0);
 
   useEffect(() => { fetchMaterial(); }, [resourceId]);
+  useEffect(() => { onCompletedRef.current = onCompleted; }, [onCompleted]);
 
   const fetchMaterial = async () => {
+    setLoading(true);
     try {
       const res = await axiosClient.get(`/child/learning/resources/material/${resourceId}`);
       setData(res.data);
       const p = res.data.progress || {};
-      setViewPct(Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0)));
-      setCompleted(!!(p.completed || p.status === 'completed'));
-      setPagesViewed(Math.max(1, Number(p.pages_viewed) || 1));
+      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
+      setCompleted(!!p.completed);
+      completedRef.current = !!p.completed;
+      setReadPages(p.read_pages || []);
+      setTextReadSeconds(Number(p.read_seconds || 0));
+      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
     } catch (err) {
-      console.error('Failed to load material:', err);
+      setReaderError(err.response?.data?.error || 'This learning material could not be loaded.');
     } finally {
       setLoading(false);
     }
   };
 
-  const report = async (payload) => {
+  const report = useCallback(async (payload) => {
     try {
       const { data: res } = await axiosClient.post(`/child/learning/progress/material/${resourceId}`, payload);
       const p = res.progress || {};
-      setViewPct(Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0)));
-      setCompleted(!!(p.completed || p.status === 'completed'));
-      if (p.completed && onCompleted) onCompleted();
+      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
+      setReadPages(p.read_pages || []);
+      setTextReadSeconds(Number(p.read_seconds || 0));
+      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
+      setCompleted(!!p.completed);
+      if (p.completed && !completedRef.current) {
+        completedRef.current = true;
+        onCompletedRef.current?.();
+      }
+      setReaderError('');
     } catch (err) {
-      // locked or offline
+      setReaderError(err.response?.data?.error || 'Your reading progress could not be saved. Check your connection and try again.');
     }
-  };
-
-  // Audio: accumulate only genuinely listened seconds (ignores seeking).
-  const handleAudioTime = (e) => {
-    const a = e.target;
-    if (a.paused || a.duration <= 0) return;
-    const delta = a.currentTime - lastTimeRef.current;
-    if (delta > 0 && delta <= 2) listenedRef.current += delta;
-    lastTimeRef.current = a.currentTime;
-    if (listenedRef.current - reportedRef.current >= 5) {
-      reportedRef.current = listenedRef.current;
-      report({
-        view_percentage: (listenedRef.current / a.duration) * 100,
-        duration: a.duration,
-        listened_seconds: listenedRef.current,
-      });
-    }
-  };
-
-  if (loading) return <div className="text-center py-8"><div className="text-4xl animate-bounce">📄</div></div>;
+  }, [resourceId]);
 
   const material = data?.resource || {};
   const type = (material.material_type || material.type || '').toLowerCase();
-  // Uploaded files are stored as `/uploads/...`, which must be resolved against
-  // the API origin (the frontend dev server does not proxy them).
   const fileUrl = resolveFileUrl(material.file_url);
+  const isPdf = type === 'pdf' || /\.pdf(?:$|\?)/i.test(material.file_url || '');
+  const textContent = material.content || material.text_content || '';
+  const reportVisiblePdfPage = useCallback((pageNumber, totalPages) => report({ reading_key: `pdf:${pageNumber}`, total_pages: totalPages }), [report]);
+  const pdfReadError = useCallback(() => setReaderError('This PDF could not be displayed here. Please ask your teacher to upload it again.'), []);
+
+  // Heartbeats are only accepted by the server while this reader is visible.
+  useEffect(() => {
+    if (!data || completed || isPdf || ['audio', 'video'].includes(type)) return undefined;
+    const node = readerRef.current;
+    if (!node) return undefined;
+    const key = textContent ? 'text' : type === 'image' ? 'image' : 'document';
+    const heartbeat = () => {
+      const rect = node.getBoundingClientRect();
+      if (!document.hidden && rect.bottom > 0 && rect.top < window.innerHeight) {
+        report({ reading_key: key, scroll_complete: bottomRef.current });
+      }
+    };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 5000);
+    const visibility = () => { if (!document.hidden) heartbeat(); };
+    document.addEventListener('visibilitychange', visibility);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', visibility); };
+  }, [data, completed, isPdf, type, textContent]);
+
+  useEffect(() => {
+    const node = readerRef.current;
+    if (!node || !textContent || isPdf || node.scrollHeight > node.clientHeight + 12) return;
+    bottomRef.current = true;
+    setTextAtBottom(true);
+    report({ reading_key: 'text', scroll_complete: true });
+  }, [data, textContent, isPdf, report]);
+
+  const handleTextScroll = (event) => {
+    const node = event.currentTarget;
+    if (node.scrollTop + node.clientHeight >= node.scrollHeight - 12 && !bottomRef.current) {
+      bottomRef.current = true;
+      setTextAtBottom(true);
+      report({ reading_key: 'text', scroll_complete: true });
+    }
+  };
+
+  const handleAudioTime = (event) => {
+    const audio = event.target;
+    if (audio.paused || audio.duration <= 0) return;
+    const delta = audio.currentTime - lastTimeRef.current;
+    if (delta > 0 && delta <= 2) listenedRef.current += delta;
+    lastTimeRef.current = audio.currentTime;
+    if (listenedRef.current - reportedRef.current >= 5) {
+      reportedRef.current = listenedRef.current;
+      report({ reading_key: 'audio' });
+    }
+  };
+
+  if (loading) return <div className="py-8 text-center"><div className="text-4xl animate-bounce">??</div><p>Getting your learning material...</p></div>;
+
   const pct = Math.min(100, Math.round(viewPct));
-
-  // Determine if this is a viewable file type
-  const isViewableInBrowser = ['pdf', 'image', 'audio', 'video'].includes(type);
-  const isDownloadable = ['document', 'presentation', 'other'].includes(type);
-
   return (
     <div className="space-y-4">
-      <div className="bg-gradient-to-br from-green-50 to-emerald-50 rounded-2xl p-6 border-2 border-green-200">
-        <h3 className="text-xl font-black text-gray-800 mb-3 flex items-center gap-2">
-          <span className="text-2xl">
-            {type === 'audio' ? '🎵' : 
-             type === 'pdf' ? '📄' : 
-             type === 'image' ? '🖼️' :
-             type === 'video' ? '🎬' :
-             type === 'document' ? '📝' :
-             type === 'presentation' ? '📊' : '📁'}
-          </span>
-          {material.title}
-        </h3>
+      <section className="rounded-2xl border-2 border-green-200 bg-gradient-to-br from-green-50 to-emerald-50 p-6">
+        <h3 className="mb-3 flex items-center gap-2 text-xl font-black text-gray-800">{material.title || 'Learning material'}</h3>
+        {material.description && <p className="mb-4 text-sm font-medium text-gray-600">{material.description}</p>}
 
-        {material.description && (
-          <p className="text-sm text-gray-600 font-medium mb-4">{material.description}</p>
-        )}
+        {isPdf && fileUrl && <div ref={readerRef}>
+          <PdfMaterialReader
+            url={fileUrl}
+            title={material.title || 'PDF reading'}
+            readPages={readPages}
+            onVisiblePage={reportVisiblePdfPage}
+            onError={pdfReadError}
+          />
+          <p className="mt-3 text-center text-sm font-bold text-slate-600">Read every page here. Scrolling alone does not complete a page.</p>
+        </div>}
 
-        {type === 'audio' && fileUrl && (
-          <audio controls className="w-full" src={fileUrl} onTimeUpdate={handleAudioTime}>
-            Your browser does not support audio.
-          </audio>
-        )}
+        {type === 'audio' && fileUrl && <audio controls className="w-full" src={fileUrl} onTimeUpdate={handleAudioTime} onPause={() => { lastTimeRef.current = 0; }} />}
+        {type === 'video' && fileUrl && <video controls className="w-full rounded-xl" src={fileUrl} />}
+        {type === 'image' && fileUrl && <div ref={readerRef}><img src={fileUrl} alt={material.title || 'Learning illustration'} className="mx-auto max-h-[560px] rounded-xl border shadow-md" /></div>}
 
-        {type === 'video' && fileUrl && (
-          <video controls className="w-full rounded-xl">
-            <source src={fileUrl} />
-            Your browser does not support video.
-          </video>
-        )}
+        {textContent && <div
+          ref={!isPdf ? readerRef : undefined}
+          onScroll={handleTextScroll}
+          className="mt-4 max-h-[520px] overflow-y-auto rounded-2xl border-2 border-indigo-100 bg-white p-6 text-base font-medium leading-relaxed text-slate-800 whitespace-pre-wrap shadow-sm"
+        >{textContent}</div>}
 
-        {type === 'pdf' && fileUrl && (
-          <div className="space-y-3">
-            <iframe title={material.title} src={fileUrl} className="w-full h-[600px] rounded-xl border" />
-            <div className="flex items-center justify-center gap-3">
-      <a href={fileUrl} download target="_blank" rel="noreferrer" className="inline-block px-6 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold rounded-full hover:from-green-600 hover:to-emerald-700 shadow transition">
-        Download PDF
-      </a>
-      <a href={fileUrl} target="_blank" rel="noreferrer" className="inline-block px-6 py-2 bg-white border-2 border-green-300 text-green-700 font-bold rounded-full hover:bg-green-50 transition">
-        Open in new tab
-      </a>
-    </div>
-          </div>
-        )}
+        {type === 'document' || type === 'presentation' ? <div ref={readerRef} className="mt-4 rounded-xl border-2 border-slate-200 bg-white p-6 text-center">
+          <p className="font-bold text-slate-800">{material.title || 'Document'}</p>
+          <p className="mt-2 text-sm text-slate-600">This file cannot be read inside the lesson. Ask your teacher to provide a PDF or text version so your reading progress can be tracked.</p>
+        </div> : null}
 
-        {type === 'image' && fileUrl && (
-          <img src={fileUrl} alt={material.title} className="w-full rounded-xl border shadow-md" />
-        )}
+        {Array.isArray(material.metadata?.cards) && <div className="my-4 grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
+          {material.metadata.cards.map((card, index) => <div key={index} className="rounded-2xl border-2 border-amber-200 bg-white p-6 text-center shadow-md">
+            {card.symbol && <div className="mb-2 text-5xl font-black text-amber-600">{card.symbol}</div>}
+            {card.word && <div className="text-2xl font-bold text-slate-800">{card.word}</div>}
+            {card.translation && <div className="mt-1 text-sm font-semibold text-slate-500">{card.translation}</div>}
+          </div>)}
+        </div>}
+        {!fileUrl && !textContent && !material.metadata?.cards && <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-8 text-center font-bold text-amber-900">Material content is not available. Please ask your teacher for help.</div>}
+        {readerError && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-bold text-amber-900">{readerError}</div>}
+      </section>
 
-        {(type === 'document' || type === 'presentation' || type === 'other') && fileUrl && (
-          <div className="space-y-4">
-            {/* Try to display in iframe for Office documents */}
-            {(type === 'document' || type === 'presentation') && (
-              <div className="border-2 border-gray-300 rounded-xl overflow-hidden">
-                <iframe 
-                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(fileUrl)}`}
-                  className="w-full h-[600px]"
-                  frameBorder="0"
-                  title={material.title}
-                >
-                  <p>Your browser does not support iframes.</p>
-                </iframe>
-              </div>
-            )}
-            
-            {/* Always provide download link */}
-            <div className="bg-white border-2 border-green-300 rounded-xl p-6 text-center">
-              <div className="text-5xl mb-4">📥</div>
-              <h4 className="text-lg font-black text-gray-800 mb-2">Download Material</h4>
-              <p className="text-sm text-gray-600 mb-4">
-                {type === 'document' ? 'Word Document' : 
-                 type === 'presentation' ? 'PowerPoint Presentation' : 'File'}
-              </p>
-              <a 
-                href={fileUrl} 
-                download
-                target="_blank" 
-                rel="noreferrer" 
-                className="inline-block px-8 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold text-lg rounded-full hover:from-green-600 hover:to-emerald-700 shadow-lg hover:shadow-xl transition transform hover:scale-105"
-              >
-                📄 Download & Open
-              </a>
-            </div>
-          </div>
-        )}
-
-        {(material.content || material.text_content) && (
-          <div className="bg-white rounded-2xl p-6 border-2 border-indigo-100 shadow-sm leading-relaxed text-slate-800 whitespace-pre-wrap font-medium text-base">
-            {material.content || material.text_content}
-          </div>
-        )}
-
-        {Array.isArray(material.metadata?.cards) && material.metadata.cards.length > 0 && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 my-4">
-            {material.metadata.cards.map((c, i) => (
-              <div key={i} className="bg-white rounded-2xl p-6 border-2 border-amber-200 text-center shadow-md">
-                {c.symbol && <div className="text-5xl font-black text-amber-600 mb-2">{c.symbol}</div>}
-                {c.word && <div className="text-2xl font-bold text-slate-800">{c.word}</div>}
-                {c.translation && <div className="text-sm font-semibold text-slate-500 mt-1">{c.translation}</div>}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {!fileUrl && !material.content && !material.text_content && !material.metadata?.cards && (
-          <div className="bg-gray-100 border-2 border-gray-300 rounded-xl p-8 text-center">
-            <div className="text-5xl mb-2">⚠️</div>
-            <p className="text-gray-700 font-bold">Material file not available</p>
-          </div>
-        )}
-      </div>
-
-      <div className="bg-white rounded-2xl p-6 border-2 border-gray-200">
-        <div className="flex items-center justify-between mb-3">
-          <h4 className="text-lg font-black text-gray-800">📖 Progress</h4>
-          <span className="text-2xl font-black text-green-600">{pct}%</span>
-        </div>
-        <div className="w-full bg-gray-200 h-4 rounded-full overflow-hidden mb-3">
-          <div className="bg-gradient-to-r from-green-500 to-emerald-600 h-full rounded-full transition-all duration-500" style={{ width: `${pct}%` }} />
-        </div>
-
-        {completed ? (
-          <div className="bg-green-50 border-2 border-green-300 rounded-xl p-4 text-center">
-            <div className="text-3xl mb-2">🎉</div>
-            <p className="text-lg font-black text-green-700">Excellent!</p>
-            <p className="text-sm font-medium text-green-600">You finished this material!</p>
-          </div>
-        ) : (
-          <div className="bg-green-50 border-2 border-green-200 rounded-xl p-4 text-center space-y-3">
-            {type === 'pdf' ? (
-  <button
-    onClick={() => report({ view_percentage: 100 })}
-    className="px-8 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-black text-lg rounded-full hover:from-green-600 hover:to-emerald-700 shadow-lg hover:shadow-xl transition transform hover:scale-105"
-  >
-    I have read this PDF
-  </button>
-) : type === 'audio' ? (
-              <p className="text-sm font-bold text-green-700">Listen to at least 90% of the audio to finish.</p>
-            ) : type === 'video' ? (
-              <p className="text-sm font-bold text-green-700">Watch the video to continue.</p>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-sm font-bold text-green-700">
-                  {isDownloadable ? 'Download and review the material, then mark as complete.' : 'Review the material to continue.'}
-                </p>
-                <button
-                  onClick={() => report({ view_percentage: 100 })}
-                  className="px-8 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-black text-lg rounded-full hover:from-green-600 hover:to-emerald-700 shadow-lg hover:shadow-xl transition transform hover:scale-105"
-                >
-                  ✓ I Finished This
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <section className="rounded-2xl border-2 border-gray-200 bg-white p-6">
+        <div className="mb-3 flex items-center justify-between"><h4 className="text-lg font-black text-gray-800">Reading progress</h4><span className="text-2xl font-black text-green-600">{pct}%</span></div>
+        <div className="mb-3 h-4 w-full overflow-hidden rounded-full bg-gray-200"><div className="h-full bg-gradient-to-r from-green-500 to-emerald-600 transition-all duration-500" style={{ width: `${pct}%` }} /></div>
+        {completed ? <div className="rounded-xl border-2 border-green-300 bg-green-50 p-4 text-center"><p className="text-lg font-black text-green-700">Excellent! You finished this material.</p></div> : <div className="rounded-xl border-2 border-green-200 bg-green-50 p-4 text-center text-sm font-bold text-green-800">
+          {isPdf ? `Read all pages in the lesson. ${readPages.length} page(s) have enough reading time.` : textContent ? `Read the text and scroll to the end. ${textReadSeconds} / ${requiredTextSeconds} seconds${textAtBottom ? ' - end reached' : ''}.` : type === 'audio' ? 'Listen to the audio in the lesson to finish.' : type === 'image' ? 'Look at the picture for a little while to finish.' : 'Read this material in the lesson to continue.'}
+        </div>}
+      </section>
     </div>
   );
+}
+
+function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
+  const containerRef = useRef(null);
+  const [pages, setPages] = useState([]);
+  const [error, setError] = useState(false);
+  const [rendered, setRendered] = useState(false);
+  const pdfRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let pdfDocument;
+    setPages([]);
+    setError(false);
+    setRendered(false);
+    pdfjsLib.getDocument(url).promise.then(async (pdf) => {
+      pdfDocument = pdf;
+      pdfRef.current = pdf;
+      if (cancelled) return;
+      setPages(Array.from({ length: pdf.numPages }, (_, index) => index + 1));
+    }).catch(() => { if (!cancelled) { setError(true); onError(); } });
+    return () => { cancelled = true; pdfRef.current = null; pdfDocument?.destroy(); };
+  }, [url]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pdf = pdfRef.current;
+    if (!pdf || !pages.length) return undefined;
+    Promise.all(pages.map(async (pageNumber) => {
+      const page = await pdf.getPage(pageNumber);
+      if (cancelled) return;
+      const scale = Math.min(1.6, Math.max(0.8, (containerRef.current?.clientWidth || 760) / page.getViewport({ scale: 1 }).width));
+      const viewport = page.getViewport({ scale });
+      const canvas = containerRef.current?.querySelector(`[data-pdf-page="${pageNumber}"] canvas`);
+      if (!canvas || cancelled) return;
+      const context = canvas.getContext('2d');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({ canvasContext: context, viewport }).promise;
+    })).then(() => { if (!cancelled) setRendered(true); }).catch(() => { if (!cancelled) { setError(true); onError(); } });
+    return () => { cancelled = true; };
+  }, [pages, url]);
+
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root || !pages.length || !rendered) return undefined;
+    const visiblePages = new Set();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const pageNumber = Number(entry.target.dataset.pdfPage);
+        if (entry.isIntersecting) {
+          visiblePages.add(pageNumber);
+          onVisiblePage(pageNumber, pages.length);
+        } else visiblePages.delete(pageNumber);
+      }
+    }, { root, threshold: 0.6 });
+    root.querySelectorAll('[data-pdf-page]').forEach((node) => observer.observe(node));
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      visiblePages.forEach((pageNumber) => onVisiblePage(pageNumber, pages.length));
+    }, 5000);
+    const onVisibility = () => {
+      if (!document.hidden) visiblePages.forEach((pageNumber) => onVisiblePage(pageNumber, pages.length));
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { observer.disconnect(); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [pages, rendered, onVisiblePage]);
+
+  if (error) return <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-6 text-center font-bold text-amber-900">PDF preview is unavailable. Ask your teacher to upload this document again.</div>;
+  return <div ref={containerRef} className="max-h-[650px] space-y-5 overflow-y-auto rounded-xl border-2 border-slate-300 bg-slate-100 p-3">
+    {!pages.length && <p className="p-8 text-center font-bold text-slate-600">Opening {title}...</p>}
+    {pages.map((pageNumber) => <div key={pageNumber} data-pdf-page={pageNumber} className="mx-auto w-fit max-w-full rounded-lg bg-white p-2 shadow">
+      <canvas aria-label={`${title}, page ${pageNumber}`} className="block h-auto max-w-full" />
+      <div className="pt-2 text-center text-xs font-bold text-slate-500">Page {pageNumber}{readPages.includes(pageNumber) ? ' - read' : ''}</div>
+    </div>)}
+  </div>;
 }
 // ============================================
 // ACTIVITY RESOURCE VIEWER

@@ -1,6 +1,7 @@
 const { query } = require('../config/db');
 const { resolvePins } = require('./homePinController');
 const { getLessonAccess, getResourceAccess } = require('../utils/learningAccess');
+const { getOrCreateRecommendation, startRecommendation } = require('../services/childLessonRecommendationService');
 const { gradeAnswer, correctAnswerText, formatMatchingAnswer, matchingScore } = require('../utils/quizGrading');
 
 /**
@@ -170,7 +171,7 @@ async function getDashboard(req, res, next) {
         (SELECT COUNT(DISTINCT l.id)::int
          FROM lessons l
          JOIN courses c ON c.id = l.course_id
-         WHERE c.grade_level_id = $2 AND c.status = 'published') as total_lessons,
+         WHERE c.grade_level_id = $2 AND c.status = 'published' AND l.status = 'active') as total_lessons,
         (SELECT COUNT(DISTINCT asub.activity_id)::int
          FROM activity_submissions asub
          WHERE asub.student_id = $1) as completed_activities,
@@ -186,7 +187,8 @@ async function getDashboard(req, res, next) {
     // 2. Continue Learning: Find last accessed incomplete lesson or first available lesson
     const continueRes = await query(
       `SELECT l.id, l.title, l.description, l.order_index,
-              c.id as course_id, c.title as course_title, c.thumbnail_url,
+              COALESCE(l.thumbnail_url, c.thumbnail_url) AS thumbnail_url,
+              c.id as course_id, c.title as course_title,
               gl.name as grade_level_name,
               u.full_name as instructor_name,
               COALESCE(p.completion_percentage, 0)::int as lesson_progress
@@ -196,7 +198,7 @@ async function getDashboard(req, res, next) {
        LEFT JOIN instructors i ON i.id = c.instructor_id
        LEFT JOIN users u ON u.id = i.user_id
        LEFT JOIN progress p ON p.lesson_id = l.id AND p.student_id = $1
-       WHERE c.grade_level_id = $2 AND c.status = 'published'
+       WHERE c.grade_level_id = $2 AND c.status = 'published' AND l.status = 'active'
          AND (p.status IS NULL OR p.status != 'completed')
        ORDER BY p.last_accessed_at DESC NULLS LAST, l.order_index ASC, l.created_at ASC
        LIMIT 1`,
@@ -219,9 +221,9 @@ async function getDashboard(req, res, next) {
        JOIN grade_levels gl ON gl.id = c.grade_level_id
        LEFT JOIN instructors i ON i.id = c.instructor_id
        LEFT JOIN users u ON u.id = i.user_id
-       LEFT JOIN lessons l ON l.course_id = c.id
+       LEFT JOIN lessons l ON l.course_id = c.id AND l.status = 'active'
        LEFT JOIN activities a ON a.lesson_id = l.id AND a.status IN ('active', 'published')
-       LEFT JOIN quizzes q ON q.lesson_id = l.id
+       LEFT JOIN quizzes q ON q.lesson_id = l.id AND q.status IN ('active', 'published')
        LEFT JOIN progress p ON p.course_id = c.id AND p.student_id = $1 AND p.lesson_id = l.id
        WHERE c.grade_level_id = $2 AND c.status = 'published'
        GROUP BY c.id, gl.name, u.full_name
@@ -240,7 +242,8 @@ async function getDashboard(req, res, next) {
        JOIN lessons l ON l.id = a.lesson_id
        JOIN courses c ON c.id = l.course_id
        LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $1
-       WHERE c.grade_level_id = $2 AND c.status = 'published' AND a.status IN ('active', 'published')
+       WHERE c.grade_level_id = $2 AND c.status = 'published' AND l.status = 'active'
+         AND a.status IN ('active', 'published')
          AND asub.id IS NULL
        ORDER BY l.order_index ASC, a.created_at ASC
        LIMIT 5`,
@@ -300,6 +303,13 @@ async function getDashboard(req, res, next) {
       ? child.age
       : (child.date_of_birth ? Math.floor((new Date() - new Date(child.date_of_birth)) / (365.25 * 24 * 60 * 60 * 1000)) : 7);
 
+    let recommendation = null;
+    try {
+      recommendation = await getOrCreateRecommendation(child);
+    } catch (recommendationError) {
+      console.error('Could not load child lesson recommendation:', recommendationError.message);
+    }
+
     const totalXP =
       ((statsRes.rows[0]?.completed_activities || 0) * 20) +
       ((statsRes.rows[0]?.completed_quizzes || 0) * 50) +
@@ -324,6 +334,7 @@ async function getDashboard(req, res, next) {
       stats: statsRes.rows[0] || {},
       total_xp: totalXP,
       continue_learning: continueRes.rows[0] || null,
+      recommendation,
       courses: coursesRes.rows,
       todays_activities: todaysActivitiesRes.rows,
       learning_streak: streakRes.rows[0]?.streak_days || 0,
@@ -334,6 +345,33 @@ async function getDashboard(req, res, next) {
       home_pins: homePins,
       encouragement: praiseRes.rows,
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// POST /api/child/recommendations/:recommendationId/start
+async function startChildRecommendation(req, res, next) {
+  try {
+    if (!/^\d+$/.test(String(req.params.recommendationId))) {
+      return res.status(400).json({ error: 'Recommendation ID must be a positive number' });
+    }
+    const child = await resolveChild(req);
+    if (!child) return res.status(404).json({ error: 'Child profile not found' });
+
+    const result = await startRecommendation(child, req.params.recommendationId);
+    if (result.unavailable) {
+      const recommendation = await getOrCreateRecommendation(child);
+      return res.status(409).json({
+        error: result.locked
+          ? 'Finish the previous lesson first. We found another learning step for you.'
+          : 'That lesson is no longer available. We found another learning step for you.',
+        code: 'RECOMMENDATION_UNAVAILABLE',
+        recommendation,
+      });
+    }
+
+    res.json({ lesson_id: result.lesson_id });
   } catch (err) {
     next(err);
   }
@@ -1186,15 +1224,15 @@ async function updateVideoProgress(req, res, next) {
     const vid = vidRes.rows[0];
     if (vid.grade_level_id !== child.grade_level_id) return res.status(403).json({ error: 'Access denied' });
 
-    const effectiveDuration = Math.max(1, Number(duration) || Number(vid.duration_seconds) || 60);
+    const effectiveDuration = Math.round(Math.max(1, Number(duration) || Number(vid.duration_seconds) || 60));
 
     // If a valid watched interval is provided, store it
     if (interval && typeof interval.start === 'number' && typeof interval.end === 'number') {
       const startSec = Math.max(0, Number(interval.start));
       const endSec = Math.max(startSec, Number(interval.end));
       const delta = endSec - startSec;
-      // Accept intervals up to 60 seconds per report to guard against spoofing
-      if (delta > 0 && delta <= 60) {
+      // Accept only short intervals; long jumps cannot represent continuous playback.
+      if (delta > 0 && delta <= 15) {
         await query(
           `INSERT INTO student_video_watch_intervals (student_id, video_id, start_seconds, end_seconds)
            VALUES ($1, $2, $3, $4)`,
@@ -1211,8 +1249,8 @@ async function updateVideoProgress(req, res, next) {
     );
 
     const uniqueWatched = mergeWatchIntervals(intervalsRes.rows);
-    const progressPct = Math.min(100, Math.round((uniqueWatched / effectiveDuration) * 100));
-    const isCompleted = progressPct >= 90;
+    const progressPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
+    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration);
     const status = isCompleted ? 'completed' : 'in_progress';
 
     // Upsert into student_video_progress
@@ -1227,8 +1265,8 @@ async function updateVideoProgress(req, res, next) {
         watched_seconds = EXCLUDED.watched_seconds,
         last_position_seconds = EXCLUDED.last_position_seconds,
         progress_percentage = EXCLUDED.progress_percentage,
-        status = CASE WHEN student_video_progress.status = 'completed' THEN 'completed' ELSE EXCLUDED.status END,
-        completed_at = CASE WHEN student_video_progress.completed_at IS NOT NULL THEN student_video_progress.completed_at ELSE EXCLUDED.completed_at END,
+        status = EXCLUDED.status,
+        completed_at = CASE WHEN EXCLUDED.status = 'completed' THEN COALESCE(student_video_progress.completed_at, now()) ELSE NULL END,
         updated_at = now()
       RETURNING *`,
       [
@@ -1311,15 +1349,11 @@ async function updateMaterialProgress(req, res, next) {
       const listened = Number(listened_seconds) || Number(current_position) || 0;
       progressPct = Math.min(100, Math.round((listened / dur) * 100));
       isCompleted = progressPct >= 90;
-    } else if (mat.material_type === 'pdf') {
-      const pages = Math.max(1, Number(pages_viewed) || 1);
-      const totPages = Math.max(pages, Number(total_pages) || 1);
-      progressPct = Math.min(100, Math.round((pages / totPages) * 100));
-      isCompleted = progressPct >= 80;
     } else {
-      // images / documents
-      progressPct = 100;
-      isCompleted = true;
+      return res.status(409).json({
+        error: 'Use the in-lesson reader to record material progress.',
+        code: 'IN_LESSON_READER_REQUIRED',
+      });
     }
 
     const status = isCompleted ? 'completed' : 'in_progress';
@@ -1334,11 +1368,11 @@ async function updateMaterialProgress(req, res, next) {
       DO UPDATE SET
         listened_seconds = GREATEST(student_material_progress.listened_seconds, EXCLUDED.listened_seconds),
         last_position_seconds = EXCLUDED.last_position_seconds,
-        pages_viewed = GREATEST(student_material_progress.pages_viewed, EXCLUDED.pages_viewed),
+        pages_viewed = EXCLUDED.pages_viewed,
         total_pages = EXCLUDED.total_pages,
-        progress_percentage = GREATEST(student_material_progress.progress_percentage, EXCLUDED.progress_percentage),
-        status = CASE WHEN student_material_progress.status = 'completed' THEN 'completed' ELSE EXCLUDED.status END,
-        completed_at = CASE WHEN student_material_progress.completed_at IS NOT NULL THEN student_material_progress.completed_at ELSE EXCLUDED.completed_at END,
+        progress_percentage = EXCLUDED.progress_percentage,
+        status = EXCLUDED.status,
+        completed_at = CASE WHEN EXCLUDED.status = 'completed' THEN COALESCE(student_material_progress.completed_at, now()) ELSE NULL END,
         updated_at = now()
       RETURNING *`,
       [
@@ -2009,6 +2043,7 @@ async function listAllQuizzes(req, res, next) {
 module.exports = {
   getProfile,
   getDashboard,
+  startChildRecommendation,
   listCourses,
   getCourse,
   getLesson,

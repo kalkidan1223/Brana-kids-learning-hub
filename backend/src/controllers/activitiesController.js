@@ -35,6 +35,8 @@ async function loadActivityWithContext(activityId) {
   const result = await query(
     `SELECT a.*,
             l.course_id,
+            l.title AS lesson_title,
+            c.title AS course_title,
             c.instructor_id AS owner_instructor_id,
             c.instructor_id AS instructor_id,
             c.status AS course_status,

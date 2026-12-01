@@ -541,3 +541,85 @@ html.dark [class*="bg-yellow-400"],
 html.dark [class*="from-amber-400"] * {
   color: #0f172a !important;
 }
+
+/* Keep the child portal's explicit light-theme utility colors readable at night. */
+html.dark .child-portal .text-gray-900:not(button),
+html.dark .child-portal .text-gray-800:not(button) {
+  color: #f8fafc !important;
+}
+
+html.dark .child-portal .text-gray-700:not(button) {
+  color: #e2e8f0 !important;
+}
+
+html.dark .child-portal .text-gray-600:not(button) {
+  color: #cbd5e1 !important;
+}
+
+html.dark .child-portal .text-gray-500:not(button),
+html.dark .child-portal .text-gray-400:not(button) {
+  color: #94a3b8 !important;
+}
+
+html.dark .child-portal .text-green-900:not(button),
+html.dark .child-portal .text-green-800:not(button),
+html.dark .child-portal .text-green-700:not(button) {
+  color: #bbf7d0 !important;
+}
+
+html.dark .child-portal .text-green-600:not(button),
+html.dark .child-portal .text-emerald-800:not(button),
+html.dark .child-portal .text-emerald-700:not(button),
+html.dark .child-portal .text-teal-700:not(button) {
+  color: #6ee7b7 !important;
+}
+
+html.dark .child-portal .text-blue-900:not(button),
+html.dark .child-portal .text-blue-800:not(button),
+html.dark .child-portal .text-blue-700:not(button),
+html.dark .child-portal .text-indigo-900:not(button),
+html.dark .child-portal .text-indigo-800:not(button),
+html.dark .child-portal .text-indigo-700:not(button) {
+  color: #bfdbfe !important;
+}
+
+html.dark .child-portal .text-amber-950:not(button),
+html.dark .child-portal .text-amber-900:not(button),
+html.dark .child-portal .text-amber-800:not(button),
+html.dark .child-portal .text-amber-700:not(button) {
+  color: #fde68a !important;
+}
+
+html.dark .child-portal .text-purple-900:not(button),
+html.dark .child-portal .text-purple-800:not(button),
+html.dark .child-portal .text-purple-700:not(button),
+html.dark .child-portal .text-rose-900:not(button),
+html.dark .child-portal .text-rose-800:not(button),
+html.dark .child-portal .text-rose-700:not(button),
+html.dark .child-portal .text-red-900:not(button),
+html.dark .child-portal .text-red-800:not(button),
+html.dark .child-portal .text-red-700:not(button) {
+  color: #fecdd3 !important;
+}
+
+html.dark .child-portal .bg-green-50,
+html.dark .child-portal .bg-emerald-50,
+html.dark .child-portal .bg-teal-50 {
+  background-color: #12352b !important;
+}
+
+html.dark .child-portal .bg-blue-50,
+html.dark .child-portal .bg-indigo-50,
+html.dark .child-portal .bg-purple-50 {
+  background-color: #20264a !important;
+}
+
+html.dark .child-portal .bg-amber-50,
+html.dark .child-portal .bg-orange-50 {
+  background-color: #3b2b13 !important;
+}
+
+html.dark .child-portal .bg-rose-50,
+html.dark .child-portal .bg-red-50 {
+  background-color: #3b1e2a !important;
+}
