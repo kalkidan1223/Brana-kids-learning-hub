@@ -9,6 +9,8 @@ export default function ChildActivityDetail() {
   const [loading, setLoading] = useState(true);
   const [activity, setActivity] = useState(null);
   const [error, setError] = useState('');
+  const [completionError, setCompletionError] = useState('');
+  const [activityCompleted, setActivityCompleted] = useState(false);
 
   useEffect(() => {
     fetchActivity();
@@ -34,10 +36,10 @@ export default function ChildActivityDetail() {
       // The backend verifies the activity was actually submitted before it
       // records completion on the lesson journey.
       await axiosClient.post(`/child/learning/progress/activity/${id}/complete`);
-      alert('Great job! Activity completed! 🎉');
-      navigate(-1);
+      setCompletionError('');
+      setActivityCompleted(true);
     } catch (err) {
-      alert(err.response?.data?.error || 'We could not record this activity yet.');
+      setCompletionError(err.response?.data?.error || 'We could not record this activity yet.');
     }
   };
 
@@ -136,6 +138,29 @@ export default function ChildActivityDetail() {
 
       {/* Activity Content */}
       <div className="bg-white rounded-3xl p-8 shadow-xl border-4 border-green-100">
+        {activityCompleted && (
+          <div className="mb-6 flex flex-col items-center gap-3 rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-5 text-center sm:flex-row sm:justify-between sm:text-left">
+            <div className="flex items-center gap-3">
+              <span className="text-4xl" aria-hidden="true">🏆</span>
+              <div>
+                <p className="font-black text-emerald-800">Mission complete! You earned a star!</p>
+                <p className="text-sm font-medium text-emerald-700">Your progress has been saved.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate(-1)}
+              className="rounded-full bg-emerald-600 px-5 py-2 font-black text-white shadow hover:bg-emerald-700"
+            >
+              Back to learning
+            </button>
+          </div>
+        )}
+        {completionError && (
+          <div role="alert" className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-bold text-rose-700">
+            {completionError}
+          </div>
+        )}
         {!activity.activity_config || Object.keys(activity.activity_config).length === 0 ? (
           <div className="text-center py-12 space-y-4">
             <div className="text-6xl">📝</div>

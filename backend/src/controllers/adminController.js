@@ -761,13 +761,15 @@ async function updateInstructorAssignments(req, res, next) {
       const allowedCourses = finalCourseIds.length
         ? await client.query(
           `SELECT c.id, c.grade_level_id FROM courses c
-           JOIN subject_grade_assignments sga
-             ON sga.subject_id = c.subject_id
-            AND sga.grade_level_id = c.grade_level_id
-            AND sga.is_active = TRUE
            WHERE c.id = ANY($1::bigint[])
              AND c.grade_level_id = ANY($2::int[])
-             AND c.subject_id IS NOT NULL`,
+             AND c.subject_id IS NOT NULL
+             AND EXISTS (
+               SELECT 1 FROM subject_grade_assignments sga
+               WHERE sga.subject_id = c.subject_id
+                 AND sga.grade_level_id = c.grade_level_id
+                 AND sga.is_active = TRUE
+             )`,
           [finalCourseIds, finalGradeLevels]
         )
         : { rows: [] };

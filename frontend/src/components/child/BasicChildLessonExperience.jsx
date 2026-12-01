@@ -8,6 +8,7 @@ import { resolveFileUrl } from '../../utils/fileUrl';
 import LessonResourceViewer, { VideoResourceViewer } from './LessonResourceViewer';
 import useVoiceGuide from '../../hooks/useVoiceGuide';
 import axiosClient from '../../api/axiosClient';
+import { traceCharactersFromConfig } from '../../utils/practiceContent';
 
 export default function BasicChildLessonExperience({
   lesson,
@@ -85,6 +86,11 @@ export default function BasicChildLessonExperience({
   const currentResource = resources[currentIndex] || null;
   const isLastStep = currentIndex === resources.length - 1;
   const currentStepCompleted = completedSteps.has(currentIndex);
+  const isOneTimeTracingPractice =
+    currentResource?.resource_type === 'activity' &&
+    ['letter_tracing', 'number_tracing', 'writing'].includes(
+      String(currentResource.content?.activity_type || '').toLowerCase()
+    );
 
   // Play audio or speak text
   const speakCurrent = (textToSpeak) => {
@@ -342,49 +348,61 @@ export default function BasicChildLessonExperience({
 
             {/* Content Renderer by Resource Type */}
             <div className="pt-2">
-              {/* 1. LEARNING CARD (Character, Number, Vocabulary, or Picture Card) */}
-              {currentResource?.content?.metadata?.card_type ||
-              currentResource?.content?.metadata?.symbol ||
-              currentResource?.content?.metadata?.number ||
-              currentResource?.content?.metadata?.word ? (
-                <LearningCardStage
-                  card={currentResource.content.metadata}
-                  content={currentResource.content}
-                  speakCurrent={speakCurrent}
-                  onDone={() => markStepDone(currentIndex)}
-                />
-              ) : currentResource?.resource_type === 'material' ? (
-                <MaterialStage
-                  resource={currentResource}
-                  speakCurrent={speakCurrent}
-                  onDone={() => markStepDone(currentIndex)}
-                />
-              ) : currentResource?.resource_type === 'video' ? (
-                <VideoStage
-                  resource={currentResource}
-                  onDone={() => markStepDone(currentIndex)}
-                />
-              ) : currentResource?.resource_type === 'activity' ? (
-                <ActivityStage
-                  resource={currentResource}
-                  allResources={resources}
-                  activityAnswer={activityAnswer}
-                  setActivityAnswer={setActivityAnswer}
-                  activityFeedback={activityFeedback}
-                  setActivityFeedback={setActivityFeedback}
-                  playSoundEffect={playSoundEffect}
-                  onDone={() => markStepDone(currentIndex)}
-                />
-              ) : currentResource?.resource_type === 'quiz' ? (
-                <QuizStage
-                  resource={currentResource}
-                  playSoundEffect={playSoundEffect}
-                  onDone={() => markStepDone(currentIndex)}
-                />
-              ) : (
-                <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-8 text-center text-slate-600 font-medium">
-                  {currentResource?.title}
+              {isOneTimeTracingPractice && currentStepCompleted ? (
+                <div className="mx-auto max-w-lg space-y-3 rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center">
+                  <span className="block text-5xl" aria-hidden="true">🏆</span>
+                  <h3 className="text-xl font-black text-emerald-900">Tracing complete!</h3>
+                  <p className="font-semibold text-emerald-800">
+                    You already finished this practice. Great job! Continue to the next lesson step.
+                  </p>
                 </div>
+              ) : (
+                <>
+                  {/* 1. LEARNING CARD (Character, Number, Vocabulary, or Picture Card) */}
+                  {currentResource?.content?.metadata?.card_type ||
+                  currentResource?.content?.metadata?.symbol ||
+                  currentResource?.content?.metadata?.number ||
+                  currentResource?.content?.metadata?.word ? (
+                    <LearningCardStage
+                      card={currentResource.content.metadata}
+                      content={currentResource.content}
+                      speakCurrent={speakCurrent}
+                      onDone={() => markStepDone(currentIndex)}
+                    />
+                  ) : currentResource?.resource_type === 'material' ? (
+                    <MaterialStage
+                      resource={currentResource}
+                      speakCurrent={speakCurrent}
+                      onDone={() => markStepDone(currentIndex)}
+                    />
+                  ) : currentResource?.resource_type === 'video' ? (
+                    <VideoStage
+                      resource={currentResource}
+                      onDone={() => markStepDone(currentIndex)}
+                    />
+                  ) : currentResource?.resource_type === 'activity' ? (
+                    <ActivityStage
+                      resource={currentResource}
+                      allResources={resources}
+                      activityAnswer={activityAnswer}
+                      setActivityAnswer={setActivityAnswer}
+                      activityFeedback={activityFeedback}
+                      setActivityFeedback={setActivityFeedback}
+                      playSoundEffect={playSoundEffect}
+                      onDone={() => markStepDone(currentIndex)}
+                    />
+                  ) : currentResource?.resource_type === 'quiz' ? (
+                    <QuizStage
+                      resource={currentResource}
+                      playSoundEffect={playSoundEffect}
+                      onDone={() => markStepDone(currentIndex)}
+                    />
+                  ) : (
+                    <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-8 text-center text-slate-600 font-medium">
+                      {currentResource?.title}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -929,9 +947,9 @@ function ActivityStage({
 
   // Letter & Fidel Tracing / Writing Activity
   if (activityType === 'letter_tracing' || activityType === 'number_tracing' || activityType === 'writing') {
-    const rawChars = config.trace_chars || (config.trace_char?.includes(',') ? config.trace_char.split(',').map(s => s.trim()).filter(Boolean) : null);
-    const traceChars = Array.isArray(rawChars) && rawChars.length > 0
-      ? rawChars
+    const configuredTraceChars = traceCharactersFromConfig(config);
+    const traceChars = configuredTraceChars.length > 0
+      ? configuredTraceChars
       : [config.trace_char || config.character || config.symbol || 'ሀ'];
     const guideWord = config.guide_word || config.word || '';
     const guideSound = config.sound || config.pronunciation || '';
@@ -1478,6 +1496,8 @@ function InteractiveTracingPlayer({
   const [charIdx, setCharIdx] = useState(0);
   const [completedIndices, setCompletedIndices] = useState(new Set());
   const [allFinished, setAllFinished] = useState(false);
+  const [isSubmittingCompletion, setIsSubmittingCompletion] = useState(false);
+  const [submissionError, setSubmissionError] = useState('');
 
   const canvasRef = useRef(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -1552,7 +1572,7 @@ function InteractiveTracingPlayer({
   };
 
   const startDraw = (e) => {
-    if (allFinished) return;
+    if (allFinished || isCurrentCompleted || isSubmittingCompletion || submissionError) return;
     const { x, y } = getCoordinates(e);
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -1567,7 +1587,7 @@ function InteractiveTracingPlayer({
   };
 
   const draw = (e) => {
-    if (!isDrawing || allFinished) return;
+    if (!isDrawing || allFinished || isCurrentCompleted || isSubmittingCompletion || submissionError) return;
     if (e.touches) e.preventDefault();
     const { x, y } = getCoordinates(e);
     const canvas = canvasRef.current;
@@ -1585,6 +1605,7 @@ function InteractiveTracingPlayer({
   };
 
   const clearCanvas = () => {
+    if (allFinished || isCurrentCompleted || isSubmittingCompletion || submissionError) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -1605,6 +1626,7 @@ function InteractiveTracingPlayer({
   };
 
   const handleFinishCurrentChar = async () => {
+    if (allFinished || isCurrentCompleted || isSubmittingCompletion) return;
     if (strokeCount === 0 && !isCurrentCompleted) {
       alert('Draw on the canvas to trace the character first!');
       return;
@@ -1612,15 +1634,12 @@ function InteractiveTracingPlayer({
 
     const nextCompleted = new Set(completedIndices);
     nextCompleted.add(charIdx);
-    setCompletedIndices(nextCompleted);
-    playSoundEffect('success');
 
     // Check if entire sequence is done
     if (nextCompleted.size >= characters.length) {
-      setAllFinished(true);
-      if (onDone) onDone();
-
       try {
+        setIsSubmittingCompletion(true);
+        setSubmissionError('');
         if (activityId) {
           await axiosClient.post(`/child/activities/${activityId}/submit`, {
             submission_text: JSON.stringify({ completed: true, characters, totalCompleted: nextCompleted.size }),
@@ -1628,10 +1647,19 @@ function InteractiveTracingPlayer({
             auto_graded: true,
           });
         }
-      } catch {
-        // silent
+        setCompletedIndices(nextCompleted);
+        setAllFinished(true);
+        playSoundEffect('success');
+        if (onDone) onDone();
+      } catch (error) {
+        console.error('Failed to save tracing completion:', error);
+        setSubmissionError('We could not save your practice. Please try saving again.');
+      } finally {
+        setIsSubmittingCompletion(false);
       }
     } else {
+      setCompletedIndices(nextCompleted);
+      playSoundEffect('success');
       // Advance to next uncompleted character
       if (charIdx < characters.length - 1) {
         setCharIdx(charIdx + 1);
@@ -1679,13 +1707,14 @@ function InteractiveTracingPlayer({
               <button
                 key={idx}
                 type="button"
+                disabled={isDone || isSubmittingCompletion || allFinished || !!submissionError}
                 onClick={() => setCharIdx(idx)}
-                className={`relative min-w-[38px] h-10 px-2 rounded-xl font-black text-lg transition-all flex items-center justify-center cursor-pointer ${
+                className={`relative min-w-[38px] h-10 px-2 rounded-xl font-black text-lg transition-all flex items-center justify-center ${
                   isCurrent
                     ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-300 scale-105'
                     : isDone
-                    ? 'bg-emerald-100 border border-emerald-300 text-emerald-800 hover:bg-emerald-200'
-                    : 'bg-white border border-slate-200 text-slate-700 hover:border-indigo-300'
+                    ? 'bg-emerald-100 border border-emerald-300 text-emerald-800 cursor-not-allowed'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 cursor-pointer disabled:cursor-not-allowed'
                 }`}
               >
                 <span>{ch}</span>
@@ -1713,7 +1742,7 @@ function InteractiveTracingPlayer({
           onTouchStart={startDraw}
           onTouchMove={draw}
           onTouchEnd={stopDraw}
-          className="w-full h-full cursor-crosshair"
+          className={`w-full h-full ${isCurrentCompleted || allFinished || isSubmittingCompletion || submissionError ? 'cursor-not-allowed' : 'cursor-crosshair'}`}
         />
         {allFinished && (
           <div className="absolute inset-0 bg-emerald-500/25 backdrop-blur-[1px] flex flex-col items-center justify-center animate-fade-in pointer-events-none">
@@ -1755,7 +1784,8 @@ function InteractiveTracingPlayer({
           <button
             type="button"
             onClick={clearCanvas}
-            className="px-2.5 py-1 text-xs font-bold bg-white border border-rose-200 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+            disabled={isCurrentCompleted || allFinished || isSubmittingCompletion || !!submissionError}
+            className="px-2.5 py-1 text-xs font-bold bg-white border border-rose-200 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             title="Erase and restart"
           >
             🗑️ Clear
@@ -1765,21 +1795,30 @@ function InteractiveTracingPlayer({
 
       {/* Check / Next / Finish Button */}
       <div>
+        {submissionError && (
+          <p role="alert" className="mb-3 rounded-xl bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700">
+            {submissionError}
+          </p>
+        )}
         <button
           type="button"
           onClick={handleFinishCurrentChar}
-          disabled={allFinished}
-          className={`w-full py-3.5 px-6 rounded-2xl font-black text-base shadow-lg transition active:scale-95 cursor-pointer ${
+          disabled={allFinished || isSubmittingCompletion}
+          className={`w-full py-3.5 px-6 rounded-2xl font-black text-base shadow-lg transition active:scale-95 cursor-pointer disabled:cursor-not-allowed ${
             allFinished
               ? 'bg-emerald-600 text-white cursor-default'
+              : isSubmittingCompletion
+              ? 'bg-indigo-400 text-white'
               : 'bg-indigo-600 hover:bg-indigo-700 text-white'
           }`}
         >
-          {allFinished
+          {isSubmittingCompletion
+            ? 'Saving your progress...'
+            : allFinished
             ? '✓ All Characters Traced! Great Job ⭐'
             : charIdx < characters.length - 1
             ? `✓ Check & Next Character (${characters[charIdx + 1]}) →`
-            : '⭐ Done Writing! Complete Exercise'}
+            : submissionError ? '↻ Retry Saving Completion' : '⭐ Done Writing! Complete Exercise'}
         </button>
       </div>
     </div>

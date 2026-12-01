@@ -1,9 +1,11 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import axiosClient from '../../api/axiosClient';
+import { traceCharactersFromConfig } from '../../utils/practiceContent';
 
 export default function ActivityPlayer({ activity, onComplete }) {
   const [submission, setSubmission] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [submissionError, setSubmissionError] = useState('');
 
   useEffect(() => {
     fetchSubmission();
@@ -11,13 +13,14 @@ export default function ActivityPlayer({ activity, onComplete }) {
 
   const fetchSubmission = async () => {
     try {
+      setLoading(true);
+      setSubmissionError('');
       // Child-scoped endpoint returns this student's own submission state.
       const response = await axiosClient.get(`/child/activities/${activity.id}`);
       const a = response.data.activity;
       setSubmission(a && a.submission_id ? a : null);
     } catch (err) {
-      // No submission yet
-      setSubmission(null);
+      setSubmissionError(err.response?.data?.error || 'We could not load your activity progress.');
     } finally {
       setLoading(false);
     }
@@ -27,6 +30,22 @@ export default function ActivityPlayer({ activity, onComplete }) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="text-5xl animate-spin">⚙️</div>
+      </div>
+    );
+  }
+
+  if (submissionError) {
+    return (
+      <div role="alert" className="rounded-3xl border-2 border-rose-200 bg-rose-50 p-8 text-center">
+        <div className="text-5xl" aria-hidden="true">🧭</div>
+        <p className="mt-3 font-bold text-rose-800">{submissionError}</p>
+        <button
+          type="button"
+          onClick={fetchSubmission}
+          className="mt-4 rounded-full bg-rose-600 px-6 py-3 font-black text-white hover:bg-rose-700"
+        >
+          Try again
+        </button>
       </div>
     );
   }
@@ -58,19 +77,50 @@ export default function ActivityPlayer({ activity, onComplete }) {
   // Show the appropriate activity player based on type
   return (
     <div className="space-y-6">
-      <ActivityTypePlayer
-        activity={activity}
-        onSubmit={onComplete}
-        fetchSubmission={fetchSubmission}
-      />
+      <section className="relative overflow-hidden rounded-3xl border-2 border-violet-200 bg-gradient-to-br from-violet-50 via-pink-50 to-amber-50 p-5 shadow-sm sm:p-7">
+        <span className="absolute -right-3 -top-5 text-8xl opacity-10" aria-hidden="true">✨</span>
+        <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white text-4xl shadow-sm" aria-hidden="true">
+              {activityIcon(activity.activity_type)}
+            </span>
+            <div>
+              <p className="text-xs font-black uppercase tracking-widest text-violet-600">Ready, explorer?</p>
+              <h2 className="text-xl font-black text-slate-900 sm:text-2xl">Let’s play and learn!</h2>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="rounded-full bg-white px-4 py-2 text-sm font-black text-amber-700 shadow-sm">⭐ {activity.max_score || 100} points</span>
+            {activity.estimated_time_minutes && (
+              <span className="rounded-full bg-white px-4 py-2 text-sm font-bold text-slate-700 shadow-sm">⏱️ {activity.estimated_time_minutes} min</span>
+            )}
+          </div>
+        </div>
+        <p className="relative mt-4 rounded-2xl bg-white/80 p-4 font-semibold leading-relaxed text-slate-700">
+          Every try helps your brain grow. Do your best and collect stars!
+        </p>
+      </section>
+      <ActivityTypePlayer activity={activity} onSubmit={onComplete} />
     </div>
   );
+}
+
+function activityIcon(type) {
+  const icons = {
+    drag_and_drop: '🎯', multiple_choice: '✅', true_false: '⭕',
+    fill_in_the_blank: '📝', matching: '🧩', writing: '✏️',
+    drawing: '🎨', coloring: '🖍️', reading: '📖', story_reading: '📚',
+    speaking: '🗣️', pronunciation: '🎤', listening: '👂', counting: '🔢',
+    vocabulary_practice: '📚', worksheet: '📄', letter_tracing: '🔤',
+    number_tracing: '✍️', puzzle: '🧩',
+  };
+  return icons[type] || '🌟';
 }
 
 // ============================================
 // ACTIVITY TYPE ROUTER
 // ============================================
-function ActivityTypePlayer({ activity, onSubmit, fetchSubmission }) {
+function ActivityTypePlayer({ activity, onSubmit }) {
   const { activity_type, activity_config } = activity;
 
   switch (activity_type) {
@@ -145,15 +195,61 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState(null);
+  const rightItems = useMemo(() => {
+    const shuffled = pairs.map((pair) => pair.right);
+    for (let index = shuffled.length - 1; index > 0; index -= 1) {
+      const otherIndex = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[otherIndex]] = [shuffled[otherIndex], shuffled[index]];
+    }
+    return shuffled;
+  }, [pairs]);
   const [matchedPairs, setMatchedPairs] = useState(new Set());
 
   // Calculate the result of a math expression (e.g., "3+4" = 7)
   const calculateResult = (expression) => {
+    const sanitized = String(expression || '').replace(/\s/g, '');
+    const tokens = sanitized.match(/\d*\.?\d+|[()+\-*/]/g) || [];
+    if (!sanitized || tokens.join('') !== sanitized) return NaN;
+
+    let position = 0;
+    const parsePrimary = () => {
+      if (tokens[position] === '-') {
+        position += 1;
+        return -parsePrimary();
+      }
+      if (tokens[position] === '(') {
+        position += 1;
+        const value = parseExpression();
+        if (tokens[position] !== ')') throw new Error('Unclosed expression');
+        position += 1;
+        return value;
+      }
+      const token = tokens[position++];
+      if (!token || !/^\d*\.?\d+$/.test(token)) throw new Error('Expected a number');
+      return Number(token);
+    };
+    const parseTerm = () => {
+      let value = parsePrimary();
+      while (tokens[position] === '*' || tokens[position] === '/') {
+        const operator = tokens[position++];
+        const right = parsePrimary();
+        value = operator === '*' ? value * right : value / right;
+      }
+      return value;
+    };
+    const parseExpression = () => {
+      let value = parseTerm();
+      while (tokens[position] === '+' || tokens[position] === '-') {
+        const operator = tokens[position++];
+        const right = parseTerm();
+        value = operator === '+' ? value + right : value - right;
+      }
+      return value;
+    };
+
     try {
-      // Safely evaluate simple math expressions
-      const sanitized = String(expression || '').replace(/[^0-9+\-*/().]/g, '');
-      if (!sanitized) return NaN;
-      return eval(sanitized);
+      const result = parseExpression();
+      return position === tokens.length ? result : NaN;
     } catch {
       return NaN;
     }
@@ -176,6 +272,10 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
   };
 
   const handleDragStart = (e, item) => {
+    if (Object.values(answers).includes(item.draggable)) {
+      e.preventDefault();
+      return;
+    }
     e.dataTransfer.setData('text/plain', JSON.stringify(item));
     setDraggedItem(item);
     // Play sound effect
@@ -190,17 +290,18 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
     e.preventDefault();
   };
 
-  const handleDrop = (e, target) => {
-    e.preventDefault();
-    if (!draggedItem) return;
-
-    const itemData = JSON.parse(e.dataTransfer.getData('text/plain'));
-    setAnswers(prev => ({ ...prev, [target]: itemData.draggable }));
-    setMatchedPairs(prev => new Set([...prev, `${itemData.draggable}-${target}`]));
+  const assignToTarget = (item, target) => {
+    if (!item || Object.values(answers).includes(item.draggable)) return;
+    setAnswers(prev => ({ ...prev, [target]: item.draggable }));
+    setMatchedPairs(prev => new Set([...prev, `${item.draggable}-${target}`]));
     setDraggedItem(null);
-    
     // Play success sound
     playSuccessSound();
+  };
+
+  const handleDrop = (e, target) => {
+    e.preventDefault();
+    assignToTarget(draggedItem, target);
   };
 
   const handleReset = (target) => {
@@ -251,9 +352,8 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
         window.location.href = '/login';
         return;
       }
-      // Even if submission fails, show the result locally for practice
-      setResult({ correct, total: items.length, score });
-      if (onSubmit) onSubmit();
+      setSubmitted(false);
+      alert(err.response?.data?.error || 'Your answers could not be saved. Please try again.');
     }
   };
 
@@ -341,8 +441,17 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
                   draggable
                   onDragStart={(e) => handleDragStart(e, item)}
                   onDragEnd={handleDragEnd}
+                  role="button"
+                  tabIndex={isMatched ? -1 : 0}
+                  onClick={() => !isMatched && setDraggedItem(item)}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && !isMatched) {
+                      e.preventDefault();
+                      setDraggedItem(item);
+                    }
+                  }}
                   className={`h-[80px] px-6 py-4 bg-gradient-to-r from-green-400 to-emerald-500 text-white font-black rounded-2xl shadow-lg cursor-move transition-all transform hover:scale-105 hover:shadow-xl flex items-center justify-center ${
-                    isMatched ? 'opacity-50 cursor-not-allowed' : 'animate-float'
+                    isMatched ? 'opacity-50 cursor-not-allowed' : draggedItem === item ? 'ring-4 ring-yellow-300 animate-float' : 'animate-float'
                   }`}
                 >
                   <div className="flex items-center gap-3">
@@ -371,6 +480,16 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
                   key={index}
                   onDragOver={handleDragOver}
                   onDrop={(e) => handleDrop(e, item.target)}
+                  onClick={() => assignToTarget(draggedItem, item.target)}
+                  onKeyDown={(e) => {
+                    if ((e.key === 'Enter' || e.key === ' ') && draggedItem) {
+                      e.preventDefault();
+                      assignToTarget(draggedItem, item.target);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Drop target ${item.target}`}
                   className={`h-[80px] rounded-2xl border-4 border-dashed flex items-center justify-between px-6 py-4 transition-all duration-300 ${
                     isMatched
                       ? isCorrect
@@ -475,7 +594,7 @@ function MultipleChoicePlayer({ activity, config, onSubmit }) {
   const options = config?.options || [];
   const correctAnswer = config?.correct_answer;
 
-  if (!question || options.length === 0) {
+  if (!question || options.length < 2 || !options.includes(correctAnswer)) {
     return (
       <div className="text-center py-12 space-y-4 bg-amber-50 rounded-3xl border-2 border-amber-200 p-8">
         <div className="text-6xl">⚠️</div>
@@ -576,6 +695,16 @@ function TrueFalsePlayer({ activity, config, onSubmit }) {
   const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState(null);
 
+  if (!config?.statement || !['true', 'false'].includes(config?.correct_answer)) {
+    return (
+      <div className="rounded-3xl border-2 border-amber-200 bg-amber-50 p-8 text-center">
+        <div className="text-5xl" aria-hidden="true">🛠️</div>
+        <h3 className="mt-3 text-xl font-black text-amber-800">This game is still being prepared</h3>
+        <p className="mt-2 text-amber-700">Ask your teacher to finish setting up the statement and answer.</p>
+      </div>
+    );
+  }
+
   const handleSubmit = async () => {
     setSubmitted(true);
     
@@ -663,6 +792,19 @@ function FillInBlankPlayer({ activity, config, onSubmit }) {
 
   const sentence = config?.sentence || activity.instructions;
   const parts = sentence.split('[____]');
+  const isComplete = blanks.length > 0 &&
+    parts.length === blanks.length + 1 &&
+    blanks.every((blank, index) => blank?.answer && answers[index]?.trim());
+
+  if (!isComplete && (blanks.length === 0 || parts.length !== blanks.length + 1)) {
+    return (
+      <div className="rounded-3xl border-2 border-amber-200 bg-amber-50 p-8 text-center">
+        <div className="text-5xl" aria-hidden="true">🛠️</div>
+        <h3 className="mt-3 text-xl font-black text-amber-800">This word puzzle is still being prepared</h3>
+        <p className="mt-2 text-amber-700">Ask your teacher to add an answer for each blank.</p>
+      </div>
+    );
+  }
 
   const handleSubmit = async () => {
     setSubmitted(true);
@@ -670,8 +812,10 @@ function FillInBlankPlayer({ activity, config, onSubmit }) {
     let correct = 0;
     blanks.forEach((blank, idx) => {
       const userAnswer = (answers[idx] || '').toLowerCase().trim();
-      const correctAnswer = blank.answer.toLowerCase().trim();
-      const alternatives = blank.alternatives?.map(a => a.toLowerCase().trim()) || [];
+      const correctAnswer = String(blank.answer || '').toLowerCase().trim();
+      const alternatives = Array.isArray(blank.alternatives)
+        ? blank.alternatives.map(a => String(a).toLowerCase().trim())
+        : [];
       
       if (userAnswer === correctAnswer || alternatives.includes(userAnswer)) {
         correct++;
@@ -738,7 +882,7 @@ function FillInBlankPlayer({ activity, config, onSubmit }) {
 
       <button
         onClick={handleSubmit}
-        disabled={submitted || Object.keys(answers).length !== blanks.length}
+        disabled={submitted || !isComplete}
         className="w-full py-4 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-black text-lg rounded-2xl shadow-xl hover:shadow-2xl transition transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {Object.keys(answers).length === blanks.length ? '✓ Submit Answers' : `Fill all blanks (${Object.keys(answers).length}/${blanks.length})`}
@@ -751,10 +895,6 @@ function FillInBlankPlayer({ activity, config, onSubmit }) {
 // MATCHING PLAYER
 // ============================================
 function MatchingPlayer({ activity, config, onSubmit }) {
-  console.log('MatchingPlayer - Activity:', activity);
-  console.log('MatchingPlayer - Config:', config);
-  console.log('MatchingPlayer - Pairs:', config?.pairs);
-  
   const pairs = config?.pairs || [];
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
@@ -762,7 +902,6 @@ function MatchingPlayer({ activity, config, onSubmit }) {
 
   // If no pairs configured, show helpful message
   if (pairs.length === 0) {
-    console.log('No pairs found in config!');
     return (
       <div className="text-center py-12 space-y-4 bg-amber-50 rounded-3xl border-2 border-amber-200 p-8">
         <div className="text-6xl">⚠️</div>
@@ -776,7 +915,6 @@ function MatchingPlayer({ activity, config, onSubmit }) {
   }
 
   const leftItems = pairs.map(p => p.left);
-  const rightItems = [...pairs.map(p => p.right)].sort(() => Math.random() - 0.5); // Shuffle
 
   const handleMatch = (left, right) => {
     setAnswers(prev => ({ ...prev, [left]: right }));
@@ -848,7 +986,13 @@ function MatchingPlayer({ activity, config, onSubmit }) {
               >
                 <option value="">Choose match...</option>
                 {rightItems.map((right, ridx) => (
-                  <option key={ridx} value={right}>{right}</option>
+                  <option
+                    key={ridx}
+                    value={right}
+                    disabled={Object.entries(answers).some(([otherLeft, otherRight]) => otherLeft !== left && otherRight === right)}
+                  >
+                    {pairs.find((pair) => pair.right === right)?.emoji || ''} {right}
+                  </option>
                 ))}
               </select>
             </div>
@@ -860,6 +1004,7 @@ function MatchingPlayer({ activity, config, onSubmit }) {
           <h4 className="text-sm font-bold text-gray-600 uppercase">Column B</h4>
           {rightItems.map((right, idx) => (
             <div key={idx} className="bg-purple-50 rounded-xl p-4 border-2 border-purple-200 font-medium text-center">
+              <span className="mr-2 text-2xl" aria-hidden="true">{pairs.find((pair) => pair.right === right)?.emoji}</span>
               {right}
             </div>
           ))}
@@ -955,6 +1100,146 @@ function WritingPlayer({ activity, config, onSubmit }) {
   );
 }
 
+function CountingPlayer({ activity, config, onSubmit }) {
+  const rawObjects = Array.isArray(config?.objects) ? config.objects : [];
+  const objects = rawObjects.map(item =>
+    typeof item === 'string' ? { emoji: item, word: item } : item
+  ).filter(item => item && (item.emoji || item.image_url || item.word));
+  const minCount = Math.max(1, Number(config?.min) || 1);
+  const maxCount = Math.max(minCount, Math.min(20, Number(config?.max) || 10));
+  const rounds = Math.min(10, Math.max(3, Number(config?.rounds) || 5));
+  const makeTarget = () => minCount + Math.floor(Math.random() * (maxCount - minCount + 1));
+  const makeObject = () => objects[Math.floor(Math.random() * objects.length)];
+  const [targetCount, setTargetCount] = useState(makeTarget);
+  const [countingObject, setCountingObject] = useState(makeObject);
+  const [selected, setSelected] = useState('');
+  const [checked, setChecked] = useState(false);
+  const [correctCount, setCorrectCount] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
+  const [round, setRound] = useState(1);
+  const options = useMemo(() => {
+    const values = new Set([targetCount]);
+    for (let distance = 1; values.size < 4 && distance <= 20; distance += 1) {
+      if (targetCount - distance >= 1) values.add(targetCount - distance);
+      if (targetCount + distance <= 20) values.add(targetCount + distance);
+    }
+    return [...values].sort(() => Math.random() - 0.5);
+  }, [targetCount]);
+  const numeral = value => config?.numeral_system === 'geez' && value <= 10
+    ? ['', '፩', '፪', '፫', '፬', '፭', '፮', '፯', '፰', '፱', '፲'][value]
+    : String(value);
+
+  if (!countingObject) {
+    return (
+      <div className="rounded-3xl border-2 border-amber-200 bg-amber-50 p-8 text-center">
+        <div className="text-5xl">🔢</div>
+        <h3 className="mt-3 text-xl font-black text-amber-800">Counting activity is being prepared</h3>
+        <p className="mt-2 text-amber-700">Your teacher needs to add objects before you can play.</p>
+      </div>
+    );
+  }
+
+  async function submitAnswer() {
+    const isCorrect = Number(selected) === targetCount;
+    const totalCorrect = correctCount + Number(isCorrect);
+    if (round < rounds) {
+      setCorrectCount(totalCorrect);
+      setTargetCount(makeTarget());
+      setCountingObject(makeObject());
+      setSelected('');
+      setChecked(false);
+      setRound((current) => current + 1);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await axiosClient.post(`/child/activities/${activity.id}/submit`, {
+        submission_text: JSON.stringify({ correct: totalCorrect, total: rounds }),
+        score: Math.round((totalCorrect / rounds) * (Number(activity.max_score) || 100)),
+        auto_graded: true,
+      });
+      setResult({ correct: totalCorrect, total: rounds, score: Math.round((totalCorrect / rounds) * (Number(activity.max_score) || 100)) });
+      if (onSubmit) onSubmit();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to submit your answer. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (result) {
+    return (
+      <div className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center">
+        <div className="text-6xl" aria-hidden="true">{result.correct === result.total ? '🏆' : '🌟'}</div>
+        <h3 className="mt-3 text-2xl font-black text-emerald-800">Counting champion!</h3>
+        <p className="mt-2 text-lg font-bold text-emerald-700">{result.correct} of {result.total} correct</p>
+        <p className="mt-1 font-black text-amber-700">⭐ {result.score} points earned</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between rounded-full bg-amber-50 px-4 py-2 text-sm font-black text-amber-800">
+        <span>🔢 Counting quest</span>
+        <span>Round {round} of {rounds}</span>
+      </div>
+      <div className="h-3 overflow-hidden rounded-full bg-slate-100" aria-label={`Round ${round} of ${rounds}`}>
+        <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all" style={{ width: `${(round / rounds) * 100}%` }} />
+      </div>
+      <p className="text-center text-lg font-bold text-slate-700">
+        {config?.prompt || activity.instructions || 'How many do you see?'}
+      </p>
+      <div className="flex min-h-40 flex-wrap items-center justify-center gap-3 rounded-2xl bg-indigo-50 p-6" aria-label={`${targetCount} ${countingObject.word || 'objects'}`}>
+        {Array.from({ length: targetCount }, (_, index) => countingObject.image_url ? (
+          <img key={index} src={countingObject.image_url} alt={countingObject.word || ''} className="h-12 w-12 object-contain" />
+        ) : (
+          <span key={index} className="text-4xl" aria-hidden="true">{countingObject.emoji || '⭐'}</span>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {options.map(value => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={Number(selected) === value}
+            onClick={() => setSelected(String(value))}
+            disabled={checked}
+            className={`rounded-2xl border-2 p-4 text-2xl font-black transition ${
+              Number(selected) === value
+                ? 'border-indigo-500 bg-indigo-100 text-indigo-900'
+                : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300'
+            }`}
+          >
+            {numeral(value)}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        disabled={!selected || submitting}
+        onClick={() => {
+          if (checked) {
+            submitAnswer();
+          } else {
+            setChecked(true);
+          }
+        }}
+        className="w-full rounded-2xl bg-emerald-600 py-4 text-lg font-black text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {submitting ? 'Saving your stars...' : checked ? (round === rounds ? 'Finish counting quest 🏆' : 'Next round ➜') : 'Check answer'}
+      </button>
+      {checked && (
+        <p className={`text-center text-lg font-black ${Number(selected) === targetCount ? 'text-emerald-700' : 'text-orange-700'}`}>
+          {Number(selected) === targetCount ? 'Brilliant! You got it! ✨' : `There were ${numeral(targetCount)}. Keep going! 💪`}
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ============================================
 // GENERIC PLAYER (for upload-based activities)
 // ============================================
@@ -963,9 +1248,23 @@ function GenericPlayer({ activity, onSubmit }) {
   const [text, setText] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const config = activity.activity_config && typeof activity.activity_config === 'object'
+    ? activity.activity_config
+    : {};
+  const type = activity.activity_type;
+  const passage = config.text || config.story;
+  const questions = Array.isArray(config.questions) ? config.questions : [];
+  const words = Array.isArray(config.words) ? config.words : [];
+  const rawTraceItems = config.letters || config.trace_chars || config.items ||
+    config.trace_char || config.character || config.symbol || [];
+  const traceItems = Array.isArray(rawTraceItems)
+    ? rawTraceItems.map(item => typeof item === 'object' ? item?.base || item?.character || item?.value : item).filter(Boolean)
+    : String(rawTraceItems).split(',').map(item => item.trim()).filter(Boolean);
+  const audioUrl = config.audio_url || config.example_audio_url;
+  const worksheetUrl = config.worksheet_url;
+  const puzzleData = config.puzzle_data || config.puzzleData;
 
   const handleSubmit = async () => {
-    setSubmitted(true);
     setUploading(true);
     
     try {
@@ -975,14 +1274,12 @@ function GenericPlayer({ activity, onSubmit }) {
       }
       formData.append('submission_text', text);
       
-      await axiosClient.post(`/child/activities/${activity.id}/submit`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      });
+      await axiosClient.post(`/child/activities/${activity.id}/submit`, formData);
       
       if (onSubmit) onSubmit();
+      setSubmitted(true);
     } catch (err) {
-      alert('Failed to submit. Please try again.');
-      setSubmitted(false);
+      alert(err.response?.data?.error || 'Failed to submit. Please try again.');
     } finally {
       setUploading(false);
     }
@@ -1001,13 +1298,84 @@ function GenericPlayer({ activity, onSubmit }) {
   return (
     <div className="space-y-6">
       <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-2xl p-6 border-2 border-indigo-200">
-        <p className="text-lg font-medium text-gray-700">{activity.instructions}</p>
+        <h3 className="text-lg font-black capitalize text-slate-800">{String(type || 'Activity').replace(/_/g, ' ')}</h3>
+        <p className="mt-2 text-lg font-medium text-gray-700">{activity.instructions || config.prompt || 'Complete the activity and submit your work.'}</p>
+        {(config.prompt || config.question || config.statement) && (
+          <p className="mt-3 rounded-xl bg-white/80 p-3 font-semibold text-slate-800">
+            {config.prompt || config.question || config.statement}
+          </p>
+        )}
       </div>
 
-      {activity.resource_url && (
+      {passage && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+          <h4 className="mb-2 font-bold text-slate-800">{type === 'story_reading' ? 'Read the story' : 'Reading passage'}</h4>
+          <p className="whitespace-pre-wrap leading-relaxed text-slate-700">{passage}</p>
+        </section>
+      )}
+
+      {questions.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+          <h4 className="mb-2 font-bold text-slate-800">Questions</h4>
+          <ol className="list-decimal space-y-2 pl-5 text-slate-700">
+            {questions.map((question, index) => (
+              <li key={question?.id || index}>
+                {typeof question === 'string' ? question : question?.text || question?.question || ''}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {words.length > 0 && (
+        <section className="grid gap-3 sm:grid-cols-2">
+          {words.map((word, index) => (
+            <div key={word?.id || index} className="rounded-2xl border border-slate-200 bg-white p-4">
+              <p className="font-bold text-slate-800">
+                {typeof word === 'string' ? word : word?.word || word?.term || 'Vocabulary word'}
+              </p>
+              {(word?.definition || word?.meaning) && <p className="mt-1 text-sm text-slate-600">{word.definition || word.meaning}</p>}
+            </div>
+          ))}
+        </section>
+      )}
+
+      {traceItems.length > 0 && (
+        <section className="rounded-2xl border border-indigo-100 bg-indigo-50 p-5 text-center">
+          <h4 className="mb-3 font-bold text-indigo-900">Practice these characters</h4>
+          <div className="flex flex-wrap justify-center gap-3">
+            {traceItems.map((item, index) => <span key={`${item}-${index}`} className="text-4xl font-black text-indigo-700">{item}</span>)}
+          </div>
+        </section>
+      )}
+
+      {(config.example_image_url || config.template_image_url || config.template_image) && (
+        <img
+          src={config.example_image_url || config.template_image_url || config.template_image}
+          alt="Activity example or template"
+          className="mx-auto max-h-80 max-w-full rounded-xl object-contain"
+        />
+      )}
+
+      {puzzleData && (
+        <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <h4 className="mb-2 font-bold capitalize text-amber-900">{String(config.puzzle_type || 'puzzle').replace(/_/g, ' ')}</h4>
+          <p className="whitespace-pre-wrap text-slate-800">
+            {typeof puzzleData === 'string' ? puzzleData : JSON.stringify(puzzleData, null, 2)}
+          </p>
+        </section>
+      )}
+
+      {audioUrl && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <audio src={audioUrl} controls className="w-full" />
+        </div>
+      )}
+
+      {(worksheetUrl || activity.resource_url) && (
         <div className="bg-white rounded-2xl p-4 border-2 border-gray-200">
           <a
-            href={activity.resource_url}
+            href={worksheetUrl || activity.resource_url}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 text-purple-600 hover:text-purple-800 font-bold"
@@ -1019,11 +1387,13 @@ function GenericPlayer({ activity, onSubmit }) {
 
       {activity.requires_upload && (
         <div>
-          <label className="block text-sm font-bold text-gray-700 mb-2">Upload Your Work:</label>
+          <label className="block text-sm font-bold text-gray-700 mb-2">
+            {type === 'speaking' || type === 'pronunciation' ? 'Upload your recording:' : 'Upload your work:'}
+          </label>
           <input
             type="file"
-            onChange={(e) => setFile(e.target.files[0])}
-            accept="image/*,application/pdf"
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            accept={type === 'speaking' || type === 'pronunciation' ? 'audio/*' : 'image/*,audio/*,application/pdf'}
             className="w-full px-4 py-3 border-2 border-gray-300 rounded-2xl"
           />
         </div>
@@ -1042,7 +1412,7 @@ function GenericPlayer({ activity, onSubmit }) {
 
       <button
         onClick={handleSubmit}
-        disabled={submitted || uploading || (activity.requires_upload && !file)}
+        disabled={submitted || uploading || (activity.requires_upload ? !file : !text.trim())}
         className="w-full py-4 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-black text-lg rounded-2xl shadow-xl hover:shadow-2xl transition transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {uploading ? 'Uploading...' : '✓ Submit Work'}
@@ -1051,15 +1421,249 @@ function GenericPlayer({ activity, onSubmit }) {
   );
 }
 
-// Placeholder components for other activity types (use GenericPlayer pattern)
-const DrawingPlayer = GenericPlayer;
 const ReadingPlayer = GenericPlayer;
 const SpeakingPlayer = GenericPlayer;
 const ListeningPlayer = GenericPlayer;
-const CountingPlayer = MultipleChoicePlayer; // Can reuse or customize
-const VocabularyPlayer = GenericPlayer;
 const WorksheetPlayer = GenericPlayer;
-const TracingPlayer = GenericPlayer;
+
+function VocabularyPlayer({ activity, config, onSubmit }) {
+  const words = Array.isArray(config?.words) ? config.words.filter((item) => item?.word && item?.definition) : [];
+  const [index, setIndex] = useState(0);
+  const [showMeaning, setShowMeaning] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [finished, setFinished] = useState(false);
+
+  const finishPractice = async () => {
+    setSaving(true);
+    try {
+      await axiosClient.post(`/child/activities/${activity.id}/submit`, {
+        submission_text: JSON.stringify({ practiced_words: words.map((item) => item.word) }),
+        score: Number(activity.max_score) || 100,
+        auto_graded: true,
+      });
+      setFinished(true);
+      if (onSubmit) onSubmit();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Could not save your practice. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (words.length === 0) {
+    return <p className="rounded-2xl bg-amber-50 p-6 text-center font-bold text-amber-800">Your teacher is still preparing the vocabulary cards.</p>;
+  }
+
+  if (finished) {
+    return (
+      <div className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center">
+        <div className="text-6xl" aria-hidden="true">🏆</div>
+        <h3 className="mt-3 text-2xl font-black text-emerald-800">Word explorer complete!</h3>
+        <p className="mt-2 font-bold text-amber-700">⭐ {Number(activity.max_score) || 100} points earned</p>
+      </div>
+    );
+  }
+
+  const word = words[index];
+  return (
+    <div className="mx-auto max-w-2xl space-y-5">
+      <div className="flex items-center justify-between rounded-full bg-sky-50 px-4 py-2 text-sm font-black text-sky-800">
+        <span>📚 Word explorer</span>
+        <span>Card {index + 1} of {words.length}</span>
+      </div>
+      <div className="h-3 overflow-hidden rounded-full bg-slate-100">
+        <div className="h-full rounded-full bg-gradient-to-r from-sky-400 to-violet-500 transition-all" style={{ width: `${((index + 1) / words.length) * 100}%` }} />
+      </div>
+      <div className="min-h-56 rounded-3xl border-2 border-sky-200 bg-gradient-to-br from-sky-50 to-violet-50 p-8 text-center shadow-sm">
+        <p className="text-sm font-black uppercase tracking-wide text-sky-700">What does this word mean?</p>
+        <p className="mt-6 text-4xl font-black text-slate-900">{word.word}</p>
+        {showMeaning ? (
+          <p className="mt-5 rounded-2xl bg-white p-4 text-xl font-bold text-violet-800">{word.definition}</p>
+        ) : (
+          <button type="button" onClick={() => setShowMeaning(true)} className="mt-6 rounded-full bg-sky-600 px-6 py-3 font-black text-white hover:bg-sky-700">
+            Reveal meaning 💡
+          </button>
+        )}
+      </div>
+      {showMeaning && (
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => {
+            if (index === words.length - 1) {
+              finishPractice();
+            } else {
+              setIndex((current) => current + 1);
+              setShowMeaning(false);
+            }
+          }}
+          className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 py-4 text-lg font-black text-white shadow-lg disabled:opacity-50"
+        >
+          {saving ? 'Saving your stars...' : index === words.length - 1 ? 'Finish and earn stars 🏆' : 'I learned this! Next word ➜'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DrawingPlayer({ activity, config, onSubmit }) {
+  return <CanvasActivityPlayer activity={activity} config={config} onSubmit={onSubmit} />;
+}
+
+function TracingPlayer({ activity, config, onSubmit }) {
+  return <CanvasActivityPlayer activity={activity} config={config} onSubmit={onSubmit} tracing />;
+}
+
+function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
+  const canvasRef = useRef(null);
+  const drawingRef = useRef(false);
+  const lastPointRef = useRef(null);
+  const [ink, setInk] = useState('#7c3aed');
+  const [hasDrawing, setHasDrawing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const traceItems = traceCharactersFromConfig(config);
+
+  const pointFor = (event) => {
+    const canvas = canvasRef.current;
+    const bounds = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - bounds.left) * (canvas.width / bounds.width),
+      y: (event.clientY - bounds.top) * (canvas.height / bounds.height),
+    };
+  };
+
+  const startDrawing = (event) => {
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    const point = pointFor(event);
+    drawingRef.current = true;
+    lastPointRef.current = point;
+    canvas.setPointerCapture(event.pointerId);
+    context.beginPath();
+    context.moveTo(point.x, point.y);
+    context.lineTo(point.x + 0.1, point.y + 0.1);
+    context.strokeStyle = ink;
+    context.lineWidth = 9;
+    context.lineCap = 'round';
+    context.stroke();
+    setHasDrawing(true);
+  };
+
+  const continueDrawing = (event) => {
+    if (!drawingRef.current) return;
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    const point = pointFor(event);
+    context.beginPath();
+    context.moveTo(lastPointRef.current.x, lastPointRef.current.y);
+    context.lineTo(point.x, point.y);
+    context.strokeStyle = ink;
+    context.lineWidth = 9;
+    context.lineCap = 'round';
+    context.stroke();
+    lastPointRef.current = point;
+  };
+
+  const stopDrawing = () => {
+    drawingRef.current = false;
+    lastPointRef.current = null;
+  };
+
+  const clearDrawing = () => {
+    const canvas = canvasRef.current;
+    const context = canvas.getContext('2d');
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    setHasDrawing(false);
+  };
+
+  const handleSubmit = async () => {
+    if (!hasDrawing) return;
+    setUploading(true);
+    try {
+      const blob = await new Promise((resolve) => canvasRef.current.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Your drawing could not be prepared. Please try again.');
+      const formData = new FormData();
+      formData.append('file', blob, 'activity-artwork.png');
+      formData.append('submission_text', tracing ? 'Completed the tracing practice.' : 'Completed the artwork.');
+      await axiosClient.post(`/child/activities/${activity.id}/submit`, formData);
+      setSubmitted(true);
+      if (onSubmit) onSubmit();
+    } catch (err) {
+      alert(err.response?.data?.error || err.message || 'Could not submit your work. Please try again.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  if (submitted) {
+    return (
+      <div className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center">
+        <div className="text-6xl" aria-hidden="true">🎨</div>
+        <h3 className="mt-3 text-2xl font-black text-emerald-800">Beautiful work!</h3>
+        <p className="mt-2 font-semibold text-emerald-700">Your teacher can see your creation now.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="rounded-2xl bg-gradient-to-r from-pink-50 to-violet-50 p-5 text-center">
+        <h3 className="text-xl font-black text-slate-800">{tracing ? '✍️ Trace and shine!' : activity.activity_type === 'coloring' ? '🖍️ Color your picture!' : '🎨 Create your masterpiece!'}</h3>
+        <p className="mt-2 font-medium text-slate-700">{config?.prompt || activity.instructions || 'Use your finger or mouse to create your artwork.'}</p>
+      </div>
+      {traceItems.length > 0 && (
+        <div className="flex flex-wrap justify-center gap-3 rounded-2xl bg-amber-50 p-4">
+          {traceItems.map((item, index) => <span key={`${item}-${index}`} className="text-4xl font-black text-amber-800">{item}</span>)}
+        </div>
+      )}
+      {(config?.example_image_url || config?.template_image_url || config?.template_image) && (
+        <img
+          src={config.example_image_url || config.template_image_url || config.template_image}
+          alt="Picture to use as an example"
+          className="mx-auto max-h-56 max-w-full rounded-xl object-contain"
+        />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2" aria-label="Choose a drawing color">
+          {['#7c3aed', '#ef4444', '#f59e0b', '#10b981', '#2563eb'].map((color) => (
+            <button
+              key={color}
+              type="button"
+              onClick={() => setInk(color)}
+              aria-label={`Use ${color} ink`}
+              aria-pressed={ink === color}
+              className={`h-9 w-9 rounded-full border-4 ${ink === color ? 'border-slate-800 ring-2 ring-white' : 'border-white shadow'}`}
+              style={{ backgroundColor: color }}
+            />
+          ))}
+        </div>
+        <button type="button" onClick={clearDrawing} className="rounded-full bg-slate-100 px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-200">
+          Clear canvas
+        </button>
+      </div>
+      <canvas
+        ref={canvasRef}
+        width={800}
+        height={380}
+        onPointerDown={startDrawing}
+        onPointerMove={continueDrawing}
+        onPointerUp={stopDrawing}
+        onPointerCancel={stopDrawing}
+        className="h-64 w-full touch-none rounded-2xl border-4 border-dashed border-violet-300 bg-white shadow-inner sm:h-80"
+        aria-label="Drawing canvas. Use your finger, mouse, or pen."
+      />
+      <button
+        type="button"
+        onClick={handleSubmit}
+        disabled={!hasDrawing || uploading}
+        className="w-full rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-4 text-lg font-black text-white shadow-lg transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {uploading ? 'Saving your masterpiece...' : 'Send my masterpiece ✨'}
+      </button>
+    </div>
+  );
+}
 
 // ============================================
 // ACTIVITY RESULT DISPLAY

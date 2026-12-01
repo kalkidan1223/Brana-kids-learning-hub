@@ -18,7 +18,7 @@ const ACTIVITY_TYPE_CONFIGS = {
     label: 'Multiple Choice',
     icon: '✅',
     description: 'Choose the correct answer from options',
-    fields: ['question', 'options', 'correctAnswer'],
+    fields: ['question', 'options', 'correct_answer'],
     requiresUpload: false,
     autoGradable: true
   },
@@ -26,7 +26,7 @@ const ACTIVITY_TYPE_CONFIGS = {
     label: 'True or False',
     icon: '⭕',
     description: 'Answer true or false to a statement',
-    fields: ['statement', 'correctAnswer'],
+    fields: ['statement', 'correct_answer'],
     requiresUpload: false,
     autoGradable: true
   },
@@ -137,8 +137,8 @@ const ACTIVITY_TYPE_CONFIGS = {
   letter_tracing: {
     label: 'Letter Tracing (self-practice game)',
     icon: '🔤',
-    description: 'Child traces the Ge’ez letters you choose, with their seven vowel orders',
-    fields: ['letters', 'vowel_order_count'],
+    description: 'Child traces the English and Amharic letters you choose',
+    fields: ['letters'],
     requiresUpload: false,
     autoGradable: false
   },
@@ -166,7 +166,7 @@ const ACTIVITY_TYPE_CONFIGS = {
     description: 'Solve a puzzle',
     fields: ['puzzleType', 'puzzleData'],
     requiresUpload: false,
-    autoGradable: true
+    autoGradable: false
   }
 };
 
@@ -273,19 +273,49 @@ export default function ActivityBuilder({ open, onClose, lessonId, activity, onS
     // Check based on activity type
     switch (form.activity_type) {
       case 'drag_and_drop':
-        return config.items && config.items.length > 0;
+        return Boolean(
+          config.items?.length > 0 &&
+          config.items.every((item) => item.draggable?.trim() && item.target?.trim()) &&
+          new Set(config.items.map((item) => item.target.trim())).size === config.items.length &&
+          new Set(config.items.map((item) => item.draggable.trim())).size === config.items.length
+        );
       case 'multiple_choice':
-        return config.question && config.options && config.options.length >= 2 && config.correctAnswer;
+        return Boolean(
+          config.question &&
+          config.options?.filter((option) => String(option).trim()).length >= 2 &&
+          config.correct_answer &&
+          config.options.includes(config.correct_answer)
+        );
       case 'true_false':
-        return config.statement && config.correctAnswer !== undefined;
+        return Boolean(config.statement && ['true', 'false'].includes(config.correct_answer));
       case 'fill_in_the_blank':
-        return config.sentence && config.blanks && config.blanks.length > 0;
+        return Boolean(
+          config.sentence &&
+          config.blanks?.length > 0 &&
+          (config.sentence.match(/\[____\]/g) || []).length === config.blanks.length &&
+          config.blanks.every((blank) => blank.answer?.trim())
+        );
       case 'matching':
-        return config.pairs && config.pairs.length > 0;
+        return Boolean(
+          config.pairs?.length > 0 &&
+          config.pairs.every((pair) => pair.left?.trim() && pair.right?.trim()) &&
+          new Set(config.pairs.map((pair) => pair.left.trim())).size === config.pairs.length &&
+          new Set(config.pairs.map((pair) => pair.right.trim())).size === config.pairs.length
+        );
       case 'letter_tracing':
         return config.letters && config.letters.length > 0;
       case 'counting':
         return config.objects && config.objects.length > 0;
+      case 'number_tracing':
+        return config.items && config.items.length > 0;
+      case 'listening':
+        return config.audio_url && config.question;
+      case 'vocabulary_practice':
+        return config.words && config.words.length > 0;
+      case 'worksheet':
+        return config.worksheet_url;
+      case 'puzzle':
+        return config.puzzle_data;
       case 'writing':
         return config.prompt;
       case 'drawing':
@@ -489,6 +519,7 @@ export default function ActivityBuilder({ open, onClose, lessonId, activity, onS
             inputCls={inputCls}
             labelCls={labelCls}
             reference={reference}
+            defaultLang={defaultLang}
           />
           
           {/* Configuration Warning */}
@@ -550,11 +581,10 @@ export default function ActivityBuilder({ open, onClose, lessonId, activity, onS
     </Modal>
   );
 }
-
 // ============================================
 // ACTIVITY-SPECIFIC CONFIGURATION FIELDS
 // ============================================
-function ActivityConfigFields({ activityType, config, setConfig, inputCls, labelCls, reference }) {
+function ActivityConfigFields({ activityType, config, setConfig, inputCls, labelCls, reference, defaultLang = 'english' }) {
   switch (activityType) {
     case 'drag_and_drop':
       return <DragAndDropConfig config={config} setConfig={setConfig} inputCls={inputCls} labelCls={labelCls} />;
@@ -615,6 +645,9 @@ function ActivityConfigFields({ activityType, config, setConfig, inputCls, label
     
     case 'worksheet':
       return <WorksheetConfig config={config} setConfig={setConfig} inputCls={inputCls} labelCls={labelCls} />;
+
+    case 'puzzle':
+      return <PuzzleConfig config={config} setConfig={setConfig} inputCls={inputCls} labelCls={labelCls} />;
     
     case 'letter_tracing':
       return (
@@ -726,7 +759,6 @@ function DragAndDropConfig({ config, setConfig, inputCls, labelCls }) {
     </div>
   );
 }
-
 // ============================================
 // MULTIPLE CHOICE CONFIGURATION
 // ============================================
@@ -2004,6 +2036,126 @@ function WorksheetConfig({ config, setConfig, inputCls, labelCls }) {
   );
 }
 
+function PuzzleConfig({ config, setConfig, inputCls, labelCls }) {
+  return (
+    <div className="space-y-4">
+      <div>
+        <label className={labelCls}>Puzzle Type</label>
+        <select
+          value={config.puzzle_type || 'question'}
+          onChange={(e) => setConfig('puzzle_type', e.target.value)}
+          className={inputCls}
+        >
+          <option value="question">Question or riddle</option>
+          <option value="sequence">Complete a sequence</option>
+          <option value="word">Unscramble a word</option>
+        </select>
+      </div>
+      <div>
+        <label className={labelCls}>Puzzle Content *</label>
+        <textarea
+          required
+          rows={4}
+          value={typeof config.puzzle_data === 'string' ? config.puzzle_data : ''}
+          onChange={(e) => setConfig('puzzle_data', e.target.value)}
+          placeholder="Write the puzzle, sequence, or scrambled word for the student."
+          className={inputCls}
+        />
+      </div>
+    </div>
+  );
+}
+
+function TracingConfig({ config, setConfig, inputCls, labelCls, activityType }) {
+  const items = Array.isArray(config.items) ? config.items : [];
+  const [newItem, setNewItem] = useState('');
+  const label = activityType === 'number_tracing' ? 'Numbers to trace' : 'Characters to trace';
+  const presets = activityType === 'number_tracing' ? ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] : [];
+
+  const addItem = (value) => {
+    const item = String(value || '').trim();
+    if (item && !items.includes(item)) {
+      setConfig('items', [...items, item]);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <label className={labelCls}>{label} *</label>
+        <p className="mb-3 text-xs text-gray-600">Choose what children will practise, then they can trace it with a finger, mouse, or pen.</p>
+        <div className="flex flex-wrap gap-2">
+          {presets.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => addItem(item)}
+              disabled={items.includes(item)}
+              className="h-10 w-10 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 hover:border-violet-400 hover:bg-violet-50 disabled:opacity-40"
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 flex gap-2">
+          <input
+            value={newItem}
+            onChange={(event) => setNewItem(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                addItem(newItem);
+                setNewItem('');
+              }
+            }}
+            placeholder={activityType === 'number_tracing' ? 'Add a number' : 'Add a character'}
+            className={inputCls}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              addItem(newItem);
+              setNewItem('');
+            }}
+            className="shrink-0 rounded-xl bg-violet-600 px-4 py-2 font-bold text-white hover:bg-violet-700"
+          >
+            Add
+          </button>
+        </div>
+      </div>
+      {items.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {items.map((item, index) => (
+            <span key={`${item}-${index}`} className="inline-flex items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xl font-black text-violet-800">
+              {typeof item === 'object' ? item?.value || item?.character : item}
+              <button
+                type="button"
+                onClick={() => setConfig('items', items.filter((_, itemIndex) => itemIndex !== index))}
+                aria-label={`Remove ${item}`}
+                className="text-sm text-rose-600 hover:text-rose-800"
+              >
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {activityType === 'number_tracing' && (
+        <div>
+          <label className={labelCls}>Optional example image URL</label>
+          <input
+            value={config.template_image_url || ''}
+            onChange={(event) => setConfig('template_image_url', event.target.value)}
+            placeholder="https://... or /uploads/..."
+            className={inputCls}
+          />
+        </div>
+      )}
+      {items.length === 0 && <p className="text-xs font-medium text-amber-700">Add at least one character before saving.</p>}
+    </div>
+  );
+}
+
 // ============================================
 // LETTER TRACING GAME CONFIGURATION
 // The teacher TAPS the letters to teach; they never type them. The seven vowel
@@ -2012,27 +2164,53 @@ function WorksheetConfig({ config, setConfig, inputCls, labelCls }) {
 // it the same way, and re-typing 26 letters x 7 orders by hand is how errors
 // get into a child's textbook.
 // ============================================
-function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, reference = {} }) {
+function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, reference = {}, defaultLang = 'amharic' }) {
   const letters = config.letters || [];
-  const allLetters = reference.fidel_letters || [];
+  const allLetters = [...(reference.fidel_letters || [])].sort(
+    (first, second) => first.base_char.codePointAt(0) - second.base_char.codePointAt(0)
+  );
   const words = reference.picture_words || [];
+  const [alphabetMode, setAlphabetMode] = useState(
+    config.letters?.find((letter) => letter.script)?.script || defaultLang
+  );
 
-  const toggleLetter = (base) => {
-    if (letters.some((l) => l.base === base)) {
+  const toggleLetter = (base, script = alphabetMode) => {
+    const isSelected = (letter) => letter.base === base && (letter.script || 'amharic') === script;
+    if (letters.some(isSelected)) {
       setConfig(
         'letters',
-        letters.filter((l) => l.base !== base)
+        letters.filter((letter) => !isSelected(letter))
       );
       return;
     }
+    if (script === 'english') {
+      const entry = ENGLISH_ALPHABET.find((letter) => letter.letter === base);
+      if (!entry) return;
+      setConfig('letters', [
+        ...letters,
+        {
+          base,
+          lowercase: base.toLowerCase(),
+          script,
+          sound: base,
+          syllables: [],
+          word: entry.word,
+          english: '',
+          emoji: entry.emoji,
+        },
+      ]);
+      return;
+    }
+
     // Carry the reference sound, syllable series and example word with the
     // selection so the game is playable the moment it is published.
-    const refLetter = allLetters.find((l) => l.base_char === base);
-    const refWord = words.find((w) => w.example_for_letter === base);
+    const refLetter = allLetters.find((letter) => letter.base_char === base);
+    const refWord = words.find((word) => word.example_for_letter === base);
     setConfig('letters', [
       ...letters,
       {
         base,
+        script: 'amharic',
         sound: refLetter?.sound || '',
         syllables: refLetter?.syllables || [],
         word: refWord?.word || '',
@@ -2074,28 +2252,68 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
       <div>
         <label className={labelCls}>Letters to practise *</label>
         <p className="text-xs text-gray-600 mb-3">
-          Tap a letter to add or remove it. The Ethiopian primer teaches ሀ ለ ሐ መ ረ ሰ ሸ ቀ first.
+          Choose English and Amharic letters for the same tracing activity. Tap a character to add or remove it.
         </p>
 
-        <div className="grid grid-cols-6 sm:grid-cols-8 md:grid-cols-12 gap-1.5">
-          {allLetters.map((l) => {
-            const active = letters.some((x) => x.base === l.base_char);
-            return (
-              <button
-                key={l.base_char}
-                type="button"
-                onClick={() => toggleLetter(l.base_char)}
-                title={`${l.base_char} (${l.sound})`}
-                className={`aspect-square rounded-lg text-xl font-black transition active:scale-90 ${
-                  active
-                    ? 'bg-emerald-600 text-white ring-2 ring-emerald-300'
-                    : 'bg-white text-gray-700 border border-gray-200 hover:bg-emerald-50'
-                }`}
-              >
-                {l.base_char}
-              </button>
-            );
-          })}
+        <div className="mb-3 inline-flex rounded-xl bg-slate-100 p-1" role="group" aria-label="Choose alphabet">
+          {[
+            { id: 'english', label: '🇬🇧 English A–Z' },
+            { id: 'amharic', label: '🇪🇹 Amharic ሀ–ፐ' },
+          ].map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => setAlphabetMode(option.id)}
+              aria-pressed={alphabetMode === option.id}
+              className={`rounded-lg px-4 py-2 text-sm font-bold transition ${
+                alphabetMode === option.id ? 'bg-white text-violet-800 shadow' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-8 md:grid-cols-10">
+          {alphabetMode === 'english'
+            ? ENGLISH_ALPHABET.map((entry) => {
+                const active = letters.some((letter) => letter.base === entry.letter && letter.script === 'english');
+                return (
+                  <button
+                    key={entry.letter}
+                    type="button"
+                    onClick={() => toggleLetter(entry.letter, 'english')}
+                    aria-pressed={active}
+                    title={`${entry.letter} ${entry.letter.toLowerCase()} — ${entry.word}`}
+                    className={`min-h-14 rounded-xl text-lg font-black transition active:scale-95 ${
+                      active
+                        ? 'bg-sky-600 text-white ring-2 ring-sky-300'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-sky-50'
+                    }`}
+                  >
+                    {entry.letter}<span className="ml-0.5 text-xs font-bold opacity-70">{entry.letter.toLowerCase()}</span>
+                  </button>
+                );
+              })
+            : allLetters.map((letter) => {
+                const active = letters.some((item) => item.base === letter.base_char && (item.script || 'amharic') === 'amharic');
+                return (
+                  <button
+                    key={letter.base_char}
+                    type="button"
+                    onClick={() => toggleLetter(letter.base_char, 'amharic')}
+                    aria-pressed={active}
+                    title={`${letter.base_char} (${letter.sound})`}
+                    className={`aspect-square rounded-lg text-xl font-black transition active:scale-90 ${
+                      active
+                        ? 'bg-emerald-600 text-white ring-2 ring-emerald-300'
+                        : 'border border-gray-200 bg-white text-gray-700 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {letter.base_char}
+                  </button>
+                );
+              })}
         </div>
 
         {letters.length === 0 && (
@@ -2107,9 +2325,9 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
 
       {letters.length > 0 && (
         <div>
-          <label className={labelCls}>Character Sequence, Words & Audio Recordings</label>
+          <label className={labelCls}>Selected Letters & Audio Recordings</label>
           <p className="text-xs text-gray-600 mb-3">
-            Arrange the teaching order, associate an example word, explanation tip, and optional custom audio recording per character.
+            Arrange the teaching order and add an example word, explanation tip, or optional audio recording.
           </p>
           <div className="space-y-3">
             {letters.map((l, index) => (
@@ -2140,8 +2358,8 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
                     </button>
                   </div>
 
-                  <span className="text-2xl font-black text-emerald-700 shrink-0 w-8 text-center">
-                    {l.base}
+                  <span className={`text-2xl font-black shrink-0 w-12 text-center ${l.script === 'english' ? 'text-sky-700' : 'text-emerald-700'}`}>
+                    {l.script === 'english' ? `${l.base}${l.lowercase || l.base.toLowerCase()}` : l.base}
                   </span>
 
                   {l.syllables?.length === 7 && (
@@ -2154,7 +2372,7 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
                     <input
                       value={l.word || ''}
                       onChange={(e) => updateLetter(l.base, 'word', e.target.value)}
-                      placeholder="Amharic word (e.g. ሀብት)"
+                      placeholder={l.script === 'english' ? 'Example word (e.g. Apple)' : 'Amharic word (e.g. ሀብት)'}
                       className={`${inputCls} text-sm`}
                     />
                   </div>
@@ -2169,9 +2387,9 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
 
                   <button
                     type="button"
-                    onClick={() => toggleLetter(l.base)}
+                    onClick={() => toggleLetter(l.base, l.script || 'amharic')}
                     className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-sm font-bold"
-                    title="Remove letter"
+                    title={`Remove ${l.base}`}
                   >
                     ✕
                   </button>
@@ -2226,22 +2444,9 @@ function LetterTracingGameConfig({ config, setConfig, inputCls, labelCls, refere
         </div>
       )}
 
-      <div>
-        <label className={labelCls}>How many vowel orders to practise?</label>
-        <select
-          value={config.vowel_order_count ?? 7}
-          onChange={(e) => setConfig('vowel_order_count', Number(e.target.value))}
-          className={inputCls}
-        >
-          <option value={1}>Only the first (ሀ)</option>
-          <option value={3}>First three (ሀ ሁ ሂ)</option>
-          <option value={7}>All seven (አድ ኡ ኢ አ ኤ እ ኦ)</option>
-        </select>
-        <p className="text-xs text-gray-600 mt-1">
-          Younger children usually manage three; Grade 1 works through all seven.
-        </p>
-      </div>
+      <p className="text-xs font-medium text-slate-600">
+        Amharic letters practise all seven Fidel forms. English letters practise uppercase and lowercase pairs.
+      </p>
     </div>
   );
 }
-

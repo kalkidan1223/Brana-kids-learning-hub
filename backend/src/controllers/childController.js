@@ -793,9 +793,22 @@ async function submitActivity(req, res, next) {
 
     // Upsert submission
     const existing = await query(
-      'SELECT id FROM activity_submissions WHERE activity_id = $1 AND student_id = $2',
+      'SELECT * FROM activity_submissions WHERE activity_id = $1 AND student_id = $2',
       [activityId, child.id]
     );
+
+    const oneTimeTracingTypes = new Set(['letter_tracing', 'number_tracing', 'writing']);
+    if (
+      oneTimeTracingTypes.has(String(activity.activity_type || '').toLowerCase()) &&
+      existing.rows[0]?.status === 'graded'
+    ) {
+      return res.json({
+        success: true,
+        submission: existing.rows[0],
+        already_completed: true,
+        message: 'This tracing practice has already been completed.',
+      });
+    }
 
     let subResult;
     if (existing.rows.length > 0) {
