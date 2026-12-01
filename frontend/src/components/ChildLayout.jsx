@@ -1,6 +1,7 @@
 ﻿import { Outlet, useLocation, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import ThemeToggle from './ThemeToggle';
+import AccountMenu from './AccountMenu';
 import axiosClient, { setActiveChildId, getActiveChildId } from '../api/axiosClient';
 import { useEffect, useState } from 'react';
 import { pickVoice, readVoicePreference, writeVoicePreference } from '../hooks/useVoiceGuide';
@@ -207,6 +208,8 @@ export default function ChildLayout() {
               <ThemeToggle compact={true} />
 
               {/* Sound toggle */}
+              {user?.role === 'student' && <AccountMenu user={user} />}
+
               <button
                 onClick={() => {
                   const next = !soundEnabled;

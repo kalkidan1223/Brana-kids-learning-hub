@@ -3,6 +3,7 @@ const { requireAuth } = require('../middleware/auth');
 const authController = require('../controllers/authController');
 const authRegistrationController = require('../controllers/authRegistrationController');
 const adminApprovalController = require('../controllers/adminApprovalController');
+const accountController = require('../controllers/accountController');
 const passport = require('../config/passport');
 const { signAccessToken, signRefreshToken } = require('../utils/jwt');
 
@@ -15,6 +16,8 @@ router.post('/login', authController.login);
 router.post('/refresh', authController.refresh);
 router.post('/logout', authController.logout);
 router.get('/me', requireAuth, authController.me);
+router.post('/change-password', requireAuth, accountController.changePassword);
+router.post('/profile-image', requireAuth, accountController.uploadProfileImage);
 
 // --- Password Reset ---
 router.post('/forgot-password', authRegistrationController.forgotPassword);
