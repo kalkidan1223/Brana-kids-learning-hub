@@ -20,6 +20,7 @@ import {
   MdCheckCircle,
 } from 'react-icons/md';
 import axiosClient, { setActiveChildId, getActiveChildId } from '../api/axiosClient';
+import AccountMenu from './AccountMenu';
 
 // Exactly the 10 prompt-specified sidebar items
 const NAV_ITEMS = [
@@ -364,13 +365,7 @@ export default function ParentLayout() {
             </Link>
 
             {/* Profile Avatar */}
-            <Link
-              to="/parent/profile"
-              className="w-9 h-9 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center text-sm shadow-sm hover:scale-105 transition"
-              title="Parent Profile"
-            >
-              {user?.full_name?.charAt(0) || 'P'}
-            </Link>
+            <AccountMenu user={user} />
           </div>
         </header>
 

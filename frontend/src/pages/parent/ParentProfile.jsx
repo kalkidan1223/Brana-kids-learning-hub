@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import axiosClient from '../../api/axiosClient';
+import { resolveFileUrl } from '../../utils/fileUrl';
 import {
   MdPerson,
   MdEmail,
@@ -45,6 +46,14 @@ export default function ParentProfile() {
 
   useEffect(() => {
     fetchProfile();
+  }, []);
+
+  useEffect(() => {
+    const handleProfileImageUpdate = (event) => {
+      setProfile(current => current ? { ...current, profile_image_url: event.detail || '' } : current);
+    };
+    window.addEventListener('account-profile-image-updated', handleProfileImageUpdate);
+    return () => window.removeEventListener('account-profile-image-updated', handleProfileImageUpdate);
   }, []);
 
   async function fetchProfile() {
@@ -153,8 +162,12 @@ export default function ParentProfile() {
       {/* Profile Overview Card */}
       <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-black text-2xl flex items-center justify-center shadow-md">
-            {profile?.full_name?.charAt(0) || 'P'}
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-black text-2xl flex items-center justify-center shadow-md overflow-hidden">
+            {profile?.profile_image_url ? (
+              <img src={resolveFileUrl(profile.profile_image_url)} alt="" className="w-full h-full object-cover" />
+            ) : (
+              profile?.full_name?.charAt(0) || 'P'
+            )}
           </div>
           <div>
             <h2 className="text-xl font-black text-slate-900">{profile?.full_name}</h2>

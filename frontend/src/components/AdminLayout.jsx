@@ -10,6 +10,7 @@ import {
   MdVideoLibrary, MdTrendingUp, MdMessage, MdTranslate
 } from 'react-icons/md';
 import axiosClient from '../api/axiosClient';
+import AccountMenu from './AccountMenu';
 import ThemeToggle from './ThemeToggle';
 
 const NAV_GROUPS = [
@@ -457,10 +458,7 @@ export default function AdminLayout({ children }) {
 
             {/* Admin avatar */}
             <div className="flex items-center gap-2 rounded-lg px-2 py-1 bg-slate-50 border border-slate-200">
-              <div className="h-7 w-7 rounded-full bg-violet-500 flex items-center justify-center text-white text-xs font-bold">
-                {user?.full_name?.[0] || 'A'}
-              </div>
-              <span className="text-sm font-medium text-slate-700 hidden sm:block">{user?.full_name?.split(' ')[0]}</span>
+              <AccountMenu user={user} showName />
               <span className="text-xs rounded-full bg-violet-100 text-violet-700 px-2 py-0.5 font-medium hidden sm:block">Admin</span>
             </div>
           </div>

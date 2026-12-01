@@ -48,7 +48,7 @@ async function getProfile(req, res, next) {
     const result = await query(
       `SELECT 
         p.*,
-        u.email, u.full_name, u.is_active, u.created_at as user_created_at,
+        u.email, u.full_name, u.profile_image_url, u.is_active, u.created_at as user_created_at,
         rr.status as registration_status,
         rr.rejection_reason,
         rr.reviewed_by,
@@ -141,45 +141,6 @@ async function updateProfile(req, res, next) {
     }
 
     res.json({ profile: result.rows[0], message: 'Profile updated successfully' });
-  } catch (err) {
-    next(err);
-  }
-}
-
-/**
- * POST /api/parent/change-password
- * Change parent password securely
- */
-async function changePassword(req, res, next) {
-  try {
-    const { current_password, new_password, confirm_password } = req.body;
-
-    if (!current_password || !new_password || !confirm_password) {
-      return res.status(400).json({ error: 'All fields are required' });
-    }
-
-    if (new_password !== confirm_password) {
-      return res.status(400).json({ error: 'New password and confirm password do not match' });
-    }
-
-    if (new_password.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters long' });
-    }
-
-    const userResult = await query('SELECT password_hash FROM users WHERE id = $1', [req.user.id]);
-    if (userResult.rows.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-
-    const match = await bcrypt.compare(current_password, userResult.rows[0].password_hash);
-    if (!match) {
-      return res.status(400).json({ error: 'Current password is incorrect' });
-    }
-
-    const newHash = await bcrypt.hash(new_password, 12);
-    await query('UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2', [newHash, req.user.id]);
-
-    res.json({ message: 'Password changed successfully' });
   } catch (err) {
     next(err);
   }
@@ -1585,7 +1546,6 @@ async function getInstructorsForParent(req, res, next) {
 module.exports = {
   getProfile,
   updateProfile,
-  changePassword,
   getChildren,
   getChildById,
   updateChild,

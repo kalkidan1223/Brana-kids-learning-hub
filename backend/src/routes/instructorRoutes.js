@@ -3,6 +3,7 @@ const { requireAuth } = require('../middleware/auth');
 const { authorize } = require('../middleware/rbac');
 const { rateLimit } = require('../middleware/rateLimit');
 const ctrl = require('../controllers/instructorController');
+const accountController = require('../controllers/accountController');
 const questionCtrl = require('../controllers/studentQuestionsController');
 
 const router = express.Router();
@@ -16,8 +17,8 @@ router.get('/dashboard', guard, ctrl.getDashboard);
 // ── Profile ────────────────────────────────────────────────────────────────
 router.get('/profile', guard, ctrl.getProfile);
 router.patch('/profile', guard, ctrl.updateProfile);
-router.post('/profile/image', guard, ctrl.uploadProfileImage);
-router.post('/change-password', guard, ctrl.changePassword);
+router.post('/profile/image', guard, accountController.uploadProfileImage);
+router.post('/change-password', guard, accountController.changePassword);
 
 // ── Courses (Instructor LMS workspace) ────────────────────────────────────
 router.get('/courses', guard, ctrl.listCourses);
