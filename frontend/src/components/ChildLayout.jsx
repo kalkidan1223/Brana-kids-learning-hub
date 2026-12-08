@@ -87,6 +87,29 @@ export default function ChildLayout() {
   const [child, setChild] = useState(null);
   const [siblingChildren, setSiblingChildren] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(readVoicePreference);
+  const [headerVisible, setHeaderVisible] = useState(true);
+
+  useEffect(() => {
+    let lastScrollY = window.scrollY;
+
+    const handleScroll = () => {
+      const currentScrollY = window.scrollY;
+      if (currentScrollY <= 0) {
+        setHeaderVisible(true);
+        lastScrollY = 0;
+        return;
+      }
+
+      const scrollDelta = currentScrollY - lastScrollY;
+      if (Math.abs(scrollDelta) < 8) return;
+
+      setHeaderVisible(scrollDelta < 0);
+      lastScrollY = currentScrollY;
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   useEffect(() => {
     fetchChildInfo();
@@ -148,7 +171,12 @@ export default function ChildLayout() {
 
   return (
     <div className="child-portal min-h-screen flex flex-col bg-[#fffaf0] text-slate-800 dark:bg-slate-950 dark:text-slate-100">
-      <div className="sticky top-0 z-50">
+      <div
+        className={`sticky top-0 z-50 transition-transform duration-300 ease-in-out ${
+          headerVisible ? 'translate-y-0' : '-translate-y-full'
+        }`}
+        onFocusCapture={() => setHeaderVisible(true)}
+      >
       {/* Parent Mode Top Ribbon */}
       {user?.role === 'parent' && (
         <aside aria-label="Parent assistance controls" className="bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 text-white px-4 py-2 text-sm shadow-sm flex flex-wrap items-center justify-between gap-3">
