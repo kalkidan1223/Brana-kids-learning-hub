@@ -17,7 +17,6 @@ export default function ChildLessonDetail() {
   const [showCelebration, setShowCelebration] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [fidelData, setFidelData] = useState(null);
-  const [experienceMode, setExperienceMode] = useState(null); // 'visual' | 'structured'
   const completionShownRef = useRef(false);
 
   useEffect(() => {
@@ -124,7 +123,11 @@ export default function ChildLessonDetail() {
           description: lesson.description,
           course_id: lesson.course_id,
           course_title: lesson.course_title,
-          order_index: lesson.order_index
+          order_index: lesson.order_index,
+          grade_level_id: lesson.grade_level_id,
+          grade_level_name: lesson.grade_level_name,
+          grade_level_code: lesson.grade_level_code,
+          lesson_builder_type: lesson.lesson_builder_type
         },
         progress: {
           status: progressPercentage === 100 ? 'completed' : completedResources > 0 ? 'in_progress' : 'not_started',
@@ -197,6 +200,14 @@ export default function ChildLessonDetail() {
     navigate(`/child/courses/${lessonData.lesson.course_id}`);
   };
 
+  const verifyLessonCompletion = async () => {
+    const response = await axiosClient.get(`/child/learning/lessons/${id}`);
+    const verifiedProgress = response.data.progress || {};
+    const requiredTotal = Number(verifiedProgress.total_required_resources || 0);
+    const requiredCompleted = Number(verifiedProgress.required_resources_completed || 0);
+    return verifiedProgress.status === 'completed' && requiredTotal > 0 && requiredCompleted >= requiredTotal;
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
@@ -265,14 +276,13 @@ export default function ChildLessonDetail() {
   const { lesson, progress, resources, current_step } = lessonData || {};
 
   // Check if this lesson belongs to a visual/basic grade (KG1 - Grade 2)
-  const isDefaultVisual =
-    lesson?.lesson_builder_type === 'visual' ||
-    ['KG1', 'KG2', 'G1', 'G2', 'KINDERGARTEN 1', 'KINDERGARTEN 2', 'GRADE 1', 'GRADE 2'].includes(
-      String(lesson?.grade_level_code || lesson?.grade_level_name || '').toUpperCase().trim()
-    ) ||
-    (lesson?.grade_level_id && Number(lesson?.grade_level_id) <= 4);
-
-  const activeMode = experienceMode || (isDefaultVisual ? 'visual' : 'structured');
+  const gradeLabel = String(lesson?.grade_level_code || lesson?.grade_level_name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const isEarlyVisualGrade = /^(kg|kinder|kindergarten)[12]$/.test(gradeLabel) ||
+    /^(g|grade)0?[12]$/.test(gradeLabel);
+  const configuredMode = String(lesson?.lesson_builder_type || '').toLowerCase();
+  const activeMode = configuredMode === 'visual' || (!configuredMode && (isEarlyVisualGrade || Number(lesson?.grade_level_id) <= 4))
+    ? 'visual'
+    : 'structured';
 
   // If in visual mode (KG1-Grade 2 basic experience), render the full-screen visual interactive journey
   if (activeMode === 'visual') {
@@ -286,29 +296,16 @@ export default function ChildLessonDetail() {
           >
             ← Back to {lesson?.course_title || 'Course'}
           </Link>
-          <div className="flex items-center gap-1.5 bg-white/90 backdrop-blur px-3 py-1 rounded-full border border-slate-200 text-xs font-semibold shadow-sm">
-            <span className="text-slate-500">Mode:</span>
-            <button
-              onClick={() => setExperienceMode('visual')}
-              className="px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 font-black shadow-xs"
-            >
-              ⭐ Visual Storybook
-            </button>
-            <button
-              onClick={() => setExperienceMode('structured')}
-              className="px-2.5 py-0.5 rounded-full hover:bg-slate-100 text-slate-600 font-bold"
-            >
-              📑 Structured
-            </button>
-          </div>
         </div>
+
+        {fidelData?.families?.length > 0 && <Link to={`/child/lessons/${id}/fidel`} className="mx-auto flex max-w-6xl items-center gap-4 rounded-3xl border-2 border-amber-200 bg-gradient-to-r from-amber-50 to-orange-100 p-4 shadow-sm"><span className="text-4xl font-black text-amber-700" aria-hidden="true">{fidelData.families[0].symbol}</span><span className="min-w-0 flex-1"><span className="block font-black text-amber-950">Fidel sound and letter cards</span><span className="block text-sm text-amber-800">Explore {fidelData.families.length} instructor-linked Fidel {fidelData.families.length === 1 ? 'family' : 'families'} and their sounds.</span></span><span className="rounded-xl bg-amber-500 px-4 py-2 font-black text-amber-950">Open →</span></Link>}
 
         <BasicChildLessonExperience
           lesson={lesson}
           resources={resources || []}
           progress={progress}
           onResourceCompleted={handleResourceCompleted}
-          onFinishLesson={handleContinueToNextLesson}
+          onFinishLesson={verifyLessonCompletion}
         />
 
         <AskTeacherModal
@@ -514,11 +511,17 @@ export default function ChildLessonDetail() {
 // ============================================
 function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted }) {
   const [expanded, setExpanded] = useState(isCurrent);
+  const stepRef = useRef(null);
+  const wasCurrentRef = useRef(false);
 
   useEffect(() => {
     if (isCurrent) {
       setExpanded(true);
+      if (!wasCurrentRef.current) {
+        window.setTimeout(() => stepRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+      }
     }
+    wasCurrentRef.current = isCurrent;
   }, [isCurrent]);
 
   const isCompleted = resource.status === 'completed';
@@ -568,7 +571,7 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
   };
 
   return (
-    <div className="relative">
+    <div ref={stepRef} className="relative">
       {/* Connecting Line - More Colorful */}
       {!isLast && (
         <div className={`absolute left-10 top-24 w-2 h-full ${

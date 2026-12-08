@@ -275,7 +275,9 @@ export default function ActivityBuilder({ open, onClose, lessonId, activity, onS
       case 'drag_and_drop':
         return config.items && config.items.length > 0;
       case 'multiple_choice':
-        return config.question && config.options && config.options.length >= 2 && config.correctAnswer;
+        // The editor stores this field as `correct_answer`; accept the camel
+        // case key too for older activity records.
+        return config.question && config.options && config.options.length >= 2 && (config.correct_answer || config.correctAnswer);
       case 'true_false':
         return config.statement && config.correctAnswer !== undefined;
       case 'fill_in_the_blank':

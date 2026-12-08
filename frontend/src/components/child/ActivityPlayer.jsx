@@ -3,6 +3,7 @@ import axiosClient from '../../api/axiosClient';
 
 export default function ActivityPlayer({ activity, onComplete }) {
   const [submission, setSubmission] = useState(null);
+  const [activityData, setActivityData] = useState(activity);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -14,6 +15,7 @@ export default function ActivityPlayer({ activity, onComplete }) {
       // Child-scoped endpoint returns this student's own submission state.
       const response = await axiosClient.get(`/child/activities/${activity.id}`);
       const a = response.data.activity;
+      if (a) setActivityData(a);
       setSubmission(a && a.submission_id ? a : null);
     } catch (err) {
       // No submission yet
@@ -35,7 +37,7 @@ export default function ActivityPlayer({ activity, onComplete }) {
   if (submission && submission.status === 'graded') {
     return (
       <ActivityResult
-        activity={activity}
+        activity={activityData}
         submission={submission}
         onRetry={() => setSubmission(null)}
       />
@@ -59,7 +61,7 @@ export default function ActivityPlayer({ activity, onComplete }) {
   return (
     <div className="space-y-6">
       <ActivityTypePlayer
-        activity={activity}
+        activity={activityData}
         onSubmit={onComplete}
         fetchSubmission={fetchSubmission}
       />

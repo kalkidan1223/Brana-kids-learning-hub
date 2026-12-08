@@ -8,7 +8,7 @@ import { pickVoice, readVoicePreference, writeVoicePreference } from '../hooks/u
 
 const NAV_ITEMS = [
   { path: '/child', label: 'Home', icon: '🏠' },
-  { path: '/child/courses', label: 'Lessons', icon: '📚' },
+  { path: '/child/courses', label: 'Subjects', icon: '📚' },
   { path: '/child/activities', label: 'Play', icon: '🎯' },
   { path: '/child/progress', label: 'My Stars', icon: '⭐' },
   { path: '/child/quizzes', label: 'Quizzes', icon: '📝' },

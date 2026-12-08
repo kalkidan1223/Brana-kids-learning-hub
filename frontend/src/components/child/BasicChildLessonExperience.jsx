@@ -6,6 +6,7 @@ import {
 } from 'react-icons/md';
 import { resolveFileUrl } from '../../utils/fileUrl';
 import LessonResourceViewer, { VideoResourceViewer } from './LessonResourceViewer';
+import ActivityPlayer from './ActivityPlayer';
 import useVoiceGuide from '../../hooks/useVoiceGuide';
 import axiosClient from '../../api/axiosClient';
 
@@ -20,12 +21,15 @@ export default function BasicChildLessonExperience({
   const [currentIndex, setCurrentIndex] = useState(0);
   const [completedSteps, setCompletedSteps] = useState(new Set());
   const [celebrating, setCelebrating] = useState(false);
+  const [finishError, setFinishError] = useState('');
+  const [finishingLesson, setFinishingLesson] = useState(false);
   const [activityAnswer, setActivityAnswer] = useState(null);
   const [activityFeedback, setActivityFeedback] = useState(null); // { correct: boolean, message: string }
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [sessionXp, setSessionXp] = useState(50);
   const [starBurst, setStarBurst] = useState(false);
   const audioRef = useRef(null);
+  const initializedResourcesRef = useRef(false);
   const voice = useVoiceGuide({ lang: 'am' });
 
   // Dynamic step icon resolver (based on instructor-posted content type)
@@ -73,18 +77,32 @@ export default function BasicChildLessonExperience({
     });
     setCompletedSteps(completed);
 
-    // If starting on a specific step
-    const firstIncomplete = resources.findIndex(
-      (r) => r.status !== 'completed' && (r.progress_percentage || 0) < 100
-    );
-    if (firstIncomplete !== -1) {
-      setCurrentIndex(firstIncomplete);
+    if (!resources.length) return;
+    const isIncomplete = (r) => r.status !== 'completed' && (r.progress_percentage || 0) < 100;
+    if (!initializedResourcesRef.current) {
+      initializedResourcesRef.current = true;
+      const firstIncomplete = resources.findIndex(isIncomplete);
+      setCurrentIndex(firstIncomplete < 0 ? 0 : firstIncomplete);
+      return;
     }
-  }, [resources]);
+
+    // Keep the learner on the step they chose during ordinary refreshes.
+    // When that step becomes complete, move forward to the next incomplete
+    // resource without allowing a late refresh to send them back to video.
+    const activeResource = resources[currentIndex];
+    if (activeResource && !isIncomplete(activeResource)) {
+      const nextIncomplete = resources.findIndex((r, idx) => idx > currentIndex && isIncomplete(r));
+      const anyIncomplete = nextIncomplete >= 0 ? nextIncomplete : resources.findIndex(isIncomplete);
+      if (anyIncomplete >= 0) setCurrentIndex(anyIncomplete);
+    } else if (!activeResource && currentIndex >= resources.length) {
+      setCurrentIndex(Math.max(0, resources.length - 1));
+    }
+  }, [resources, currentIndex]);
 
   const currentResource = resources[currentIndex] || null;
   const isLastStep = currentIndex === resources.length - 1;
   const currentStepCompleted = completedSteps.has(currentIndex);
+  const allRequiredStepsCompleted = resources.every((resource, index) => !resource.is_required || completedSteps.has(index));
 
   // Play audio or speak text
   const speakCurrent = (textToSpeak) => {
@@ -111,19 +129,31 @@ export default function BasicChildLessonExperience({
 
   };
 
-  const handleNext = () => {
+  const handleNext = async () => {
     // Navigation never marks learning content complete. The resource itself
     // must report verified completion before the child can move on.
     if (!currentStepCompleted) return;
 
     if (isLastStep) {
-      if (completedSteps.size < resources.length) return;
-      setCelebrating(true);
-      if (onFinishLesson) onFinishLesson();
+      if (!allRequiredStepsCompleted || finishingLesson) return;
+      setFinishingLesson(true);
+      setFinishError('');
+      try {
+        const verified = await onFinishLesson?.();
+        if (!verified) {
+          setFinishError('A required learning step is not saved as complete yet. Refresh and finish that step before your reward.');
+          return;
+        }
+        setCelebrating(true);
+      } catch {
+        setFinishError('We could not save your lesson progress. Please try again.');
+      } finally {
+        setFinishingLesson(false);
+      }
     } else {
       setActivityAnswer(null);
       setActivityFeedback(null);
-      setCurrentIndex((prev) => prev + 1);
+      setCurrentIndex(currentIndex + 1);
     }
   };
 
@@ -365,15 +395,23 @@ export default function BasicChildLessonExperience({
                   onDone={() => markStepDone(currentIndex)}
                 />
               ) : currentResource?.resource_type === 'activity' ? (
-                <ActivityStage
-                  resource={currentResource}
-                  allResources={resources}
-                  activityAnswer={activityAnswer}
-                  setActivityAnswer={setActivityAnswer}
-                  activityFeedback={activityFeedback}
-                  setActivityFeedback={setActivityFeedback}
-                  playSoundEffect={playSoundEffect}
-                  onDone={() => markStepDone(currentIndex)}
+                <ActivityPlayer
+                  activity={{
+                    id: currentResource.resource_id,
+                    title: currentResource.title,
+                    instructions: currentResource.content?.instructions || currentResource.description,
+                    activity_type: currentResource.content?.activity_type,
+                    activity_config: currentResource.content?.activity_config || {},
+                    max_score: currentResource.content?.max_score || 100,
+                  }}
+                  onComplete={async () => {
+                    try {
+                      await axiosClient.post(`/child/learning/progress/activity/${currentResource.resource_id}/complete`);
+                      markStepDone(currentIndex);
+                    } catch {
+                      setActivityFeedback({ correct: false, message: 'Your answers could not be saved yet. Please try again.' });
+                    }
+                  }}
                 />
               ) : currentResource?.resource_type === 'quiz' ? (
                 <QuizStage
@@ -409,18 +447,20 @@ export default function BasicChildLessonExperience({
             )}
           </div>
 
+          {finishError && <p role="alert" className="absolute -top-12 left-0 right-0 rounded-xl bg-amber-50 p-2 text-center text-xs font-bold text-amber-900">{finishError}</p>}
+
           <button
             onClick={handleNext}
-            disabled={!currentStepCompleted || (isLastStep && completedSteps.size < resources.length)}
+            disabled={!currentStepCompleted || finishingLesson || (isLastStep && !allRequiredStepsCompleted)}
             className={`inline-flex items-center gap-2 rounded-2xl px-7 py-3 text-sm font-black text-white shadow-lg transition active:scale-95 ${
-              !currentStepCompleted || (isLastStep && completedSteps.size < resources.length)
+              !currentStepCompleted || finishingLesson || (isLastStep && !allRequiredStepsCompleted)
                 ? 'bg-slate-400 cursor-not-allowed shadow-none'
                 : isLastStep
                 ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-amber-200'
                 : 'bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 shadow-indigo-200'
             }`}
           >
-            <span>{!currentStepCompleted ? 'Finish this step first' : isLastStep ? 'Finish Lesson 🎉' : 'Next Step'}</span>
+            <span>{finishingLesson ? 'Checking your lesson…' : !currentStepCompleted ? 'Finish this step first' : isLastStep ? 'Finish Lesson 🎉' : 'Next Step'}</span>
             {!isLastStep && currentStepCompleted && <MdArrowForward className="text-lg" />}
           </button>
         </footer>
@@ -496,20 +536,23 @@ export default function BasicChildLessonExperience({
 
               {/* Action Buttons */}
               <div className="flex flex-col gap-2.5">
-                <Link
-                  to={`/child/courses/${lesson?.course_id}`}
+                <button
+                  type="button"
+                  onClick={() => setCelebrating(false)}
                   className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 py-4 text-center text-base font-black text-white shadow-lg transition active:scale-95"
                 >
-                  Collect Sticker &amp; Back to Course 🚀
-                </Link>
+                  Collect Sticker &amp; Stay on Completed Lesson 🎉
+                </button>
                 <button
                   onClick={() => {
                     setCelebrating(false);
+                    setActivityAnswer(null);
+                    setActivityFeedback(null);
                     setCurrentIndex(0);
                   }}
                   className="w-full rounded-2xl border border-slate-200 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
-                  Review Lesson Again 🔄
+                  Close Celebration
                 </button>
               </div>
             </div>
@@ -730,32 +773,43 @@ function ActivityStage({
 
   // Multiple Choice / True False
   if (activityType === 'multiple_choice' || activityType === 'true_false') {
-    const cards = getLessonCardItems();
-    const fallbackQuestion = cards.length > 0 ? `Which item represents ${cards[0].word || cards[0].symbol}?` : 'Choose the correct answer:';
-    const fallbackOptions = cards.length >= 2 ? cards.slice(0, 4).map(c => c.symbol || c.word) : ['Option A', 'Option B', 'Option C'];
+    const question = config.question || config.question_text || config.prompt || config.statement || instructions || resource.title;
+    const configuredOptions = config.options || config.choices || [];
+    const options = (Array.isArray(configuredOptions) ? configuredOptions : [])
+      .map((option) => typeof option === 'string' ? option.trim() : String(option?.label || option?.text || option?.value || '').trim())
+      .filter(Boolean);
+    const correctAnswer = String(config.correctAnswer ?? config.correct_answer ?? config.answer ?? '').trim();
+    const hasValidQuestion = [config.question, config.question_text, config.prompt, config.statement]
+      .some(value => typeof value === 'string' && value.trim().length > 0);
+    const hasValidAnswerKey = options.length >= 2 && correctAnswer && options.some(option => option.toLowerCase() === correctAnswer.toLowerCase());
 
-    const question = config.question || config.prompt || resource.title || fallbackQuestion;
-    const rawOptions = (config.options || []).filter(o => typeof o === 'string' && o.trim().length > 0);
-    const options = rawOptions.length >= 2 ? rawOptions : fallbackOptions;
-    const correctAnswer = config.correctAnswer || config.correct_answer || options[0];
+    if (!hasValidQuestion || !hasValidAnswerKey) {
+      return (
+        <div className="mx-auto max-w-xl space-y-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-6 text-center">
+          <span className="text-4xl" aria-hidden="true">📝</span>
+          <h3 className="text-lg font-black text-amber-950">This practice question is not ready yet</h3>
+          <p className="text-sm font-semibold text-amber-900">{instructions || resource.title}</p>
+          <p className="text-sm text-amber-800">Your instructor needs to add the question, answer choices, and correct answer before this activity can be completed.</p>
+        </div>
+      );
+    }
 
     const handleSelectOption = async (option) => {
       setActivityAnswer(option);
-      const isCorrect = String(option).trim().toLowerCase() === String(correctAnswer).trim().toLowerCase();
+      const isCorrect = String(option).trim().toLowerCase() === correctAnswer.toLowerCase();
 
       if (isCorrect) {
         playSoundEffect('success');
         setActivityFeedback({ correct: true, message: '🎉 Excellent! That is correct!' });
-        if (onDone) onDone();
-
         try {
           await axiosClient.post(`/child/activities/${resource.resource_id}/submit`, {
             submission_text: String(option),
             score: content.max_score || 100,
             auto_graded: true,
           });
+          if (onDone) onDone();
         } catch {
-          // silent
+          setActivityFeedback({ correct: false, message: 'Your answer could not be saved. Please try again.' });
         }
       } else {
         playSoundEffect('error');

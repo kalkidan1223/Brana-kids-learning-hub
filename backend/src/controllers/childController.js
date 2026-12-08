@@ -232,6 +232,27 @@ async function getDashboard(req, res, next) {
       [child.id, child.grade_level_id]
     );
 
+    // Subjects are assigned to grades by admins. Keep assigned subjects visible
+    // even before an instructor publishes the first course for that subject.
+    const subjectsRes = await query(
+      `SELECT s.id, s.name, s.code, COUNT(DISTINCT c.id)::int AS course_count,
+              COUNT(DISTINCT l.id)::int AS lesson_count,
+              COALESCE(ROUND(AVG(COALESCE(p.completion_percentage, 0))), 0)::int AS progress
+       FROM subjects s
+       LEFT JOIN courses c ON c.subject_id = s.id AND c.grade_level_id = $2 AND c.status = 'published'
+       LEFT JOIN lessons l ON l.course_id = c.id AND l.status = 'active'
+       LEFT JOIN progress p ON p.course_id = c.id AND p.lesson_id = l.id AND p.student_id = $1
+       WHERE s.is_active = TRUE
+         AND (EXISTS (SELECT 1 FROM subject_grade_assignments sga
+                      WHERE sga.subject_id = s.id AND sga.grade_level_id = $2 AND sga.is_active = TRUE)
+           OR EXISTS (SELECT 1 FROM courses assigned_course
+                      WHERE assigned_course.subject_id = s.id AND assigned_course.grade_level_id = $2
+                        AND assigned_course.status = 'published'))
+       GROUP BY s.id, s.name, s.code
+       ORDER BY s.name`,
+      [child.id, child.grade_level_id]
+    );
+
     // 4. Today's recommended activities (assigned activities not yet submitted)
     const todaysActivitiesRes = await query(
       `SELECT a.id, a.title, a.activity_type, a.difficulty,
@@ -336,6 +357,7 @@ async function getDashboard(req, res, next) {
       continue_learning: continueRes.rows[0] || null,
       recommendation,
       courses: coursesRes.rows,
+      subjects: subjectsRes.rows,
       todays_activities: todaysActivitiesRes.rows,
       learning_streak: streakRes.rows[0]?.streak_days || 0,
       achievements: achievements.filter(a => a.earned).slice(0, 4),
@@ -386,6 +408,7 @@ async function listCourses(req, res, next) {
     // Show only published courses assigned to child's grade level
     const result = await query(
       `SELECT c.id, c.title, c.description, c.thumbnail_url, c.status,
+              c.subject_id, s.name as subject_name, s.code as subject_code,
               gl.name as grade_level_name, u.full_name as instructor_name,
               COUNT(DISTINCT l.id)::int as total_lessons,
               COUNT(DISTINCT a.id)::int as total_activities,
@@ -397,6 +420,7 @@ async function listCourses(req, res, next) {
               )::int as overall_progress
        FROM courses c
        JOIN grade_levels gl ON gl.id = c.grade_level_id
+       LEFT JOIN subjects s ON s.id = c.subject_id
        LEFT JOIN instructors i ON i.id = c.instructor_id
        LEFT JOIN users u ON u.id = i.user_id
        LEFT JOIN lessons l ON l.course_id = c.id
@@ -404,7 +428,8 @@ async function listCourses(req, res, next) {
        LEFT JOIN quizzes q ON q.lesson_id = l.id
        LEFT JOIN progress p ON p.course_id = c.id AND p.student_id = $1 AND p.lesson_id = l.id
        WHERE c.grade_level_id = $2 AND c.status = 'published'
-       GROUP BY c.id, gl.name, u.full_name
+         AND c.subject_id IS NOT NULL
+       GROUP BY c.id, gl.name, u.full_name, s.name, s.code
        ORDER BY c.created_at DESC`,
       [child.id, child.grade_level_id]
     );
@@ -514,7 +539,8 @@ async function getLesson(req, res, next) {
     // Validate lesson and verify child belongs to the course
     const lessonRes = await query(
       `SELECT l.*, c.title as course_title, c.id as course_id, c.grade_level_id,
-              gl.name as grade_level_name, u.full_name as instructor_name
+              gl.name as grade_level_name, gl.code as grade_level_code,
+              gl.lesson_builder_type, u.full_name as instructor_name
        FROM lessons l
        JOIN courses c ON c.id = l.course_id
        JOIN grade_levels gl ON gl.id = c.grade_level_id
@@ -1212,7 +1238,7 @@ async function updateVideoProgress(req, res, next) {
     if (!child) return res.status(404).json({ error: 'Child profile not found' });
 
     const vidRes = await query(
-      `SELECT v.id, v.lesson_id, v.duration_seconds, c.id as course_id, c.grade_level_id
+      `SELECT v.id, v.lesson_id, v.duration_seconds, v.completion_threshold, c.id as course_id, c.grade_level_id
        FROM videos v
        JOIN lessons l ON l.id = v.lesson_id
        JOIN courses c ON c.id = l.course_id
@@ -1225,6 +1251,7 @@ async function updateVideoProgress(req, res, next) {
     if (vid.grade_level_id !== child.grade_level_id) return res.status(403).json({ error: 'Access denied' });
 
     const effectiveDuration = Math.round(Math.max(1, Number(duration) || Number(vid.duration_seconds) || 60));
+    const requiredThreshold = Math.min(100, Math.max(50, Number(vid.completion_threshold) || 90));
 
     // If a valid watched interval is provided, store it
     if (interval && typeof interval.start === 'number' && typeof interval.end === 'number') {
@@ -1250,7 +1277,7 @@ async function updateVideoProgress(req, res, next) {
 
     const uniqueWatched = mergeWatchIntervals(intervalsRes.rows);
     const progressPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
-    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration);
+    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration * requiredThreshold / 100);
     const status = isCompleted ? 'completed' : 'in_progress';
 
     // Upsert into student_video_progress
@@ -1842,6 +1869,10 @@ async function getProgress(req, res, next) {
        LEFT JOIN progress p ON p.course_id = c.id AND p.student_id = $1 AND p.lesson_id IS NOT NULL
        LEFT JOIN progress cp ON cp.course_id = c.id AND cp.student_id = $1 AND cp.lesson_id IS NULL
        WHERE c.grade_level_id = $2 AND c.status = 'published'
+         AND c.subject_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM subject_grade_assignments sga
+                     WHERE sga.grade_level_id = c.grade_level_id
+                       AND sga.subject_id = c.subject_id AND sga.is_active = TRUE)
        GROUP BY c.id, cp.completion_percentage, cp.status
        ORDER BY c.created_at DESC`,
       [child.id, child.grade_level_id]

@@ -14,7 +14,7 @@ async function seed() {
     throw new Error('Create an instructor and an active KG1 grade level before seeding.');
   }
 
-  const instructorId = instructorResult.rows[0].id;
+  const instructorId = instructorResult.rows[0].id;``
   const assignedBy = instructorResult.rows[0].user_id;
   const gradeLevelId = gradeResult.rows[0].id;
   const existingCourse = await query(

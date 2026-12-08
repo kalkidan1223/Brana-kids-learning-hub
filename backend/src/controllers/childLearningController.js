@@ -33,6 +33,14 @@ function requiredTextReadingSeconds(text) {
   return Math.min(300, Math.max(10, Math.ceil(words / 2)));
 }
 
+function requiredPdfPageSeconds(wordCount) {
+  const words = Math.max(0, Math.min(5000, Number(wordCount) || 0));
+  if (words === 0) return 15;
+  if (words <= 30) return 5;
+  if (words <= 100) return 10;
+  return 15;
+}
+
 function isPublicIp(address) {
   const version = net.isIP(address);
   if (version === 4) {
@@ -95,6 +103,13 @@ async function updateLessonProgress(client, studentId, lessonId) {
      FROM lesson_resources lr
      LEFT JOIN student_resource_progress srp ON srp.lesson_resource_id = lr.id AND srp.student_id = $1
      WHERE lr.lesson_id = $2 AND lr.is_required = TRUE
+       AND (
+         (lr.resource_type = 'material' AND EXISTS (SELECT 1 FROM learning_materials x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+         (lr.resource_type = 'video' AND EXISTS (SELECT 1 FROM videos x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+         (lr.resource_type = 'activity' AND EXISTS (SELECT 1 FROM activities x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+         (lr.resource_type = 'quiz' AND EXISTS (SELECT 1 FROM quizzes x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+         lr.resource_type NOT IN ('material', 'video', 'activity', 'quiz')
+       )
      ORDER BY lr.display_order`,
     [studentId, lessonId]
   );
@@ -136,7 +151,7 @@ async function updateLessonProgress(client, studentId, lessonId) {
     await checkLessonAchievements(client, studentId, lessonId);
   }
   
-  return { isCompleted, progressPercentage };
+  return { isCompleted, progressPercentage, completedRequired, totalRequired };
 }
 
 /**
@@ -412,6 +427,8 @@ async function getLessonJourney(req, res, next) {
 
     // Only create missing journey rows after confirming this child may open it.
     await ensureLessonResources(lessonId);
+    // Refresh the aggregate from the active journey items before returning it.
+    await updateLessonProgress(pool, studentId, lessonId);
     
     // Get lesson progress
     const progressResult = await query(
@@ -485,7 +502,18 @@ async function getLessonJourney(req, res, next) {
            (lr.resource_type = 'quiz' AND EXISTS (SELECT 1 FROM quizzes x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
            lr.resource_type NOT IN ('material', 'video', 'activity', 'quiz')
          )
-       ORDER BY lr.display_order`,
+       ORDER BY
+         CASE
+           WHEN lr.resource_type = 'video' THEN 10
+           WHEN lr.resource_type = 'material' AND LOWER(COALESCE(lm.type, '')) = 'audio' THEN 20
+           WHEN lr.resource_type = 'material' AND (LOWER(COALESCE(lm.type, '')) = 'pdf' OR lm.file_url ILIKE '%.pdf%') THEN 30
+           WHEN lr.resource_type = 'activity' AND LOWER(COALESCE(a.activity_type, '')) = 'practice' THEN 40
+           WHEN lr.resource_type = 'activity' THEN 50
+           WHEN lr.resource_type = 'quiz' THEN 60
+           WHEN lr.resource_type = 'material' THEN 35
+           ELSE 70
+         END,
+         lr.display_order, lr.id`,
       [studentId, lessonId]
     );
 
@@ -682,9 +710,12 @@ async function getResourceDetail(req, res, next) {
          WHERE student_id = $1 AND video_id = $2`,
         [studentId, resourceId]
       );
-      const duration = Math.max(1, Number(resource?.duration_seconds) || Number(progress.duration_seconds) || 1);
+      // Once playback has reported its real duration, keep using it on reload.
+      // Instructor-entered duration can differ from the provider's media length.
+      const duration = Math.max(1, Number(progress.duration_seconds) || Number(resource?.duration_seconds) || 1);
+      const requiredThreshold = Math.min(100, Math.max(50, Number(resource?.completion_threshold) || 90));
       const watchedSeconds = mergeWatchIntervals(intervalsResult.rows);
-      const completed = watchedSeconds >= Math.max(1, duration);
+      const completed = watchedSeconds >= Math.max(1, duration * requiredThreshold / 100);
       progress = {
         ...progress,
         duration_seconds: duration,
@@ -692,7 +723,7 @@ async function getResourceDetail(req, res, next) {
         watch_percentage: Math.min(100, Math.floor((watchedSeconds / duration) * 100)),
         progress_percentage: Math.min(100, Math.floor((watchedSeconds / duration) * 100)),
         completed,
-        required_percentage: 100,
+        required_percentage: requiredThreshold,
         status: completed ? 'completed' : watchedSeconds > 0 ? 'in_progress' : 'not_started',
       };
     } else if (resourceType === 'material') {
@@ -707,20 +738,22 @@ async function getResourceDetail(req, res, next) {
         view_percentage: 0,
         pages_viewed: 0,
         total_pages: 1,
+        total_reading_seconds: 0,
         completed: false,
         required_percentage: 100
       };
       const readingResult = await query(
-        `SELECT segment_key, active_seconds, scroll_complete
+        `SELECT segment_key, active_seconds, scroll_complete, required_seconds
          FROM student_material_reading_segments
          WHERE student_id = $1 AND material_id = $2`,
         [studentId, resourceId]
       );
       progress.reading_segments = readingResult.rows;
-      progress.read_pages = readingResult.rows
-        .filter(row => row.segment_key.startsWith('pdf:') && Number.isInteger(Number(row.segment_key.slice(4))) && Number(row.active_seconds) >= 10)
+      const pdfSegments = readingResult.rows.filter(row => row.segment_key.startsWith('pdf:'));
+      progress.read_pages = pdfSegments
+        .filter(row => Number.isInteger(Number(row.segment_key.slice(4))) && Number(row.active_seconds) >= Number(row.required_seconds || 10))
         .map(row => Number(row.segment_key.slice(4)));
-      progress.read_seconds = Number(readingResult.rows.find(row => row.segment_key === 'text')?.active_seconds || 0);
+      progress.read_seconds = pdfSegments.reduce((sum, row) => sum + Math.min(Number(row.active_seconds || 0), Number(row.required_seconds || 10)), 0);
       progress.required_read_seconds = requiredTextReadingSeconds(resource.content);
       const materialType = String(resource.type || '').toLowerCase();
       const isPdf = materialType === 'pdf' || /\.pdf(?:$|\?)/i.test(resource.file_url || '');
@@ -733,9 +766,13 @@ async function getResourceDetail(req, res, next) {
       if (isPdf) {
         const pageCount = Math.max(0, Number(progress.total_pages) || 0);
         const pages = new Set(progress.read_pages.filter(page => page <= pageCount));
-        progress.completed = pageCount > 0 && pages.size >= pageCount && textComplete;
+        const requiredTotalSeconds = Math.max(pageCount * 5, Number(progress.total_reading_seconds) || (pageCount * 10));
+        progress.total_reading_seconds = requiredTotalSeconds;
+        progress.completed = pageCount > 0 && pages.size >= pageCount;
         progress.read_pages = [...pages];
-        progress.view_percentage = progress.completed ? 100 : pageCount ? Math.min(99, Math.floor((pages.size / pageCount) * 100)) : 0;
+        progress.view_percentage = progress.completed ? 100 : pageCount && progress.read_seconds > 0
+          ? Math.max(1, Math.min(99, Math.round((progress.read_seconds / requiredTotalSeconds) * 100)))
+          : 0;
       } else if (hasText) {
         progress.completed = textComplete;
         progress.view_percentage = textComplete ? 100 : Math.min(99, Math.floor((progress.read_seconds / progress.required_read_seconds) * 100));
@@ -880,10 +917,10 @@ async function updateVideoProgress(req, res, next) {
     const videoRes = await query('SELECT duration_seconds, completion_threshold FROM videos WHERE id = $1', [videoId]);
     const clientDuration = Math.max(1, Number(duration_seconds) || 0);
     const storedDuration = Math.max(0, Number(videoRes.rows[0]?.duration_seconds) || 0);
-    const effectiveDuration = Math.round(Math.max(1, clientDuration, storedDuration));
-    // Lessons require the student to watch the whole video. The former 90%
-    // threshold allowed the next step to unlock before the ending.
-    const requiredThreshold = 100;
+    // The player API reports the actual media duration; stored metadata can be
+    // rounded or stale, so use it only when the player has no duration yet.
+    const effectiveDuration = Math.round(Math.max(1, clientDuration || storedDuration));
+    const requiredThreshold = Math.min(100, Math.max(50, Number(videoRes.rows[0]?.completion_threshold) || 90));
 
     // Record only a GENUINE watched interval: the delta between consecutive
     // playback positions while the video was actually playing. Seeking forward
@@ -911,7 +948,7 @@ async function updateVideoProgress(req, res, next) {
     );
     const uniqueWatched = mergeWatchIntervals(intervalsRes.rows);
     const watchPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
-    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration);
+    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration * requiredThreshold / 100);
     const status = isCompleted ? 'completed' : uniqueWatched > 0 ? 'in_progress' : 'not_started';
     const lastPosition = Math.round(Number(current_position_seconds ?? to) || 0);
 
@@ -927,7 +964,7 @@ async function updateVideoProgress(req, res, next) {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
         ON CONFLICT (student_id, video_id)
         DO UPDATE SET
-          duration_seconds = GREATEST(student_video_progress.duration_seconds, EXCLUDED.duration_seconds),
+          duration_seconds = EXCLUDED.duration_seconds,
           watched_seconds = GREATEST(student_video_progress.watched_seconds, EXCLUDED.watched_seconds),
           last_position_seconds = EXCLUDED.last_position_seconds,
           progress_percentage = EXCLUDED.progress_percentage,
@@ -1014,7 +1051,13 @@ async function updateMaterialProgress(req, res, next) {
     }
     
     const { materialId } = req.params;
-    const { reading_key: readingKey, total_pages: suppliedTotalPages, scroll_complete: scrollComplete } = req.body;
+    const {
+      reading_key: readingKey,
+      total_pages: suppliedTotalPages,
+      total_reading_seconds: suppliedTotalReadingSeconds,
+      page_word_count: suppliedPageWordCount,
+      scroll_complete: scrollComplete,
+    } = req.body;
 
     const access = await getResourceAccess(studentId, 'material', materialId);
     if (!access.exists) {
@@ -1037,9 +1080,16 @@ async function updateMaterialProgress(req, res, next) {
     const totalPages = Number(suppliedTotalPages);
     const key = String(readingKey || '');
     let validKey = false;
+    let pageRequiredSeconds = 10;
+    let totalReadingSeconds = 0;
     if (isPdf) {
       const match = key.match(/^pdf:(\d+)$/);
+      const pageWordCount = Number(suppliedPageWordCount);
+      totalReadingSeconds = Number(suppliedTotalReadingSeconds);
+      pageRequiredSeconds = requiredPdfPageSeconds(pageWordCount);
       validKey = Number.isInteger(totalPages) && totalPages > 0 && totalPages <= 1000 &&
+        Number.isInteger(pageWordCount) && pageWordCount >= 0 && pageWordCount <= 5000 &&
+        Number.isInteger(totalReadingSeconds) && totalReadingSeconds >= totalPages * 5 && totalReadingSeconds <= totalPages * 15 &&
         !!match && Number(match[1]) >= 1 && Number(match[1]) <= totalPages;
     } else if (hasText) {
       validKey = key === 'text';
@@ -1065,28 +1115,29 @@ async function updateMaterialProgress(req, res, next) {
 
       await client.query(
         `INSERT INTO student_material_reading_segments (
-           student_id, material_id, segment_key, active_seconds, scroll_complete,
+           student_id, material_id, segment_key, active_seconds, scroll_complete, required_seconds,
            last_heartbeat_at, updated_at
-         ) VALUES ($1, $2, $3, 0, $4, now(), now())
+         ) VALUES ($1, $2, $3, 0, $4, $5, now(), now())
          ON CONFLICT (student_id, material_id, segment_key)
          DO UPDATE SET
            active_seconds = LEAST(3600, student_material_reading_segments.active_seconds +
              LEAST(10, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - student_material_reading_segments.last_heartbeat_at)))::int))),
            scroll_complete = student_material_reading_segments.scroll_complete OR EXCLUDED.scroll_complete,
+           required_seconds = EXCLUDED.required_seconds,
            last_heartbeat_at = now(),
            updated_at = now()`,
-        [studentId, materialId, key, !!scrollComplete]
+        [studentId, materialId, key, !!scrollComplete, pageRequiredSeconds]
       );
 
       const segmentsResult = await client.query(
-        `SELECT segment_key, active_seconds, scroll_complete
+        `SELECT segment_key, active_seconds, scroll_complete, required_seconds
          FROM student_material_reading_segments
          WHERE student_id = $1 AND material_id = $2`,
         [studentId, materialId]
       );
       readSegments = segmentsResult.rows;
       const completedPages = new Set(readSegments
-        .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= 10)
+        .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= Number(segment.required_seconds || 10))
         .map(segment => Number(segment.segment_key.slice(4)))
         .filter(page => Number.isInteger(page) && page > 0 && page <= totalPages));
       const textSegment = readSegments.find(segment => segment.segment_key === 'text');
@@ -1104,9 +1155,14 @@ async function updateMaterialProgress(req, res, next) {
       if (isPdf) {
         pages = completedPages.size;
         effectiveTotalPages = totalPages;
-        const pagePct = Math.min(100, Math.floor((pages / effectiveTotalPages) * 100));
+        const requiredSeconds = Number(totalReadingSeconds);
+        const trackedSeconds = readSegments
+          .filter(segment => segment.segment_key.startsWith('pdf:'))
+          .reduce((sum, segment) => sum + Math.min(Number(segment.active_seconds || 0), Number(segment.required_seconds || 10)), 0);
         const pdfComplete = pages >= effectiveTotalPages;
-        viewPct = pdfComplete ? 100 : pagePct;
+        viewPct = pdfComplete ? 100 : trackedSeconds > 0
+          ? Math.max(1, Math.min(99, Math.round((trackedSeconds / requiredSeconds) * 100)))
+          : 0;
         isCompleted = pdfComplete && textComplete;
       } else if (hasText) {
         const seconds = Number(textSegment?.active_seconds || 0);
@@ -1131,8 +1187,8 @@ async function updateMaterialProgress(req, res, next) {
       const result = await client.query(
         `INSERT INTO student_material_progress (
           student_id, material_id, pages_viewed, total_pages, view_percentage,
-          progress_percentage, completed, status, last_viewed_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
+          progress_percentage, completed, status, total_reading_seconds, last_viewed_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), now())
         ON CONFLICT (student_id, material_id)
         DO UPDATE SET
           pages_viewed = EXCLUDED.pages_viewed,
@@ -1141,10 +1197,11 @@ async function updateMaterialProgress(req, res, next) {
           progress_percentage = EXCLUDED.progress_percentage,
           completed = EXCLUDED.completed,
           status = EXCLUDED.status,
+          total_reading_seconds = CASE WHEN EXCLUDED.total_reading_seconds > 0 THEN EXCLUDED.total_reading_seconds ELSE student_material_progress.total_reading_seconds END,
           last_viewed_at = now(),
           updated_at = now()
         RETURNING *`,
-        [studentId, materialId, pages, totalForStorage, viewPct, viewPct, isCompleted, status]
+        [studentId, materialId, pages, totalForStorage, viewPct, viewPct, isCompleted, status, isPdf ? totalReadingSeconds : 0]
       );
 
       materialProgress = result.rows[0];
@@ -1168,11 +1225,13 @@ async function updateMaterialProgress(req, res, next) {
         completed: isCompleted,
         required_percentage: requiredPct,
         read_pages: readSegments
-          .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= 10)
+          .filter(segment => segment.segment_key.startsWith('pdf:') && Number(segment.active_seconds) >= Number(segment.required_seconds || 10))
           .map(segment => Number(segment.segment_key.slice(4))),
-        read_seconds: Number(readSegments.find(segment => segment.segment_key === 'text')?.active_seconds || 0),
+        read_seconds: isPdf
+          ? readSegments.filter(segment => segment.segment_key.startsWith('pdf:')).reduce((sum, segment) => sum + Math.min(Number(segment.active_seconds || 0), Number(segment.required_seconds || 10)), 0)
+          : Number(readSegments.find(segment => segment.segment_key === 'text')?.active_seconds || 0),
         required_read_seconds: requiredTextReadingSeconds(material.content),
-        required_page_seconds: 10,
+        total_reading_seconds: isPdf ? totalReadingSeconds : 0,
       },
     });
   } catch (err) {

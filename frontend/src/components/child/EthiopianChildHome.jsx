@@ -21,6 +21,7 @@ export default function EthiopianChildHome({ data, loading, error, onRetry, onSt
   const stats = data?.stats || {};
   const lesson = data?.continue_learning;
   const courses = data?.courses || [];
+  const subjects = data?.subjects || [];
   const homePins = data?.home_pins || [];
   const announcements = data?.announcements || [];
   const recommendation = data?.recommendation;
@@ -46,24 +47,31 @@ export default function EthiopianChildHome({ data, loading, error, onRetry, onSt
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 pb-10 text-[#523b23]">
+    <div className="mx-auto max-w-5xl space-y-5 rounded-[2rem] bg-[#080b3a] p-4 pb-10 text-white sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3 px-1 pt-1">
-        <div><p className="text-sm font-bold text-amber-800">{greeting.amharic}</p><h1 className="text-2xl font-black tracking-tight sm:text-3xl">Hi, {firstName}! <span aria-hidden="true">☀️</span></h1><p className="mt-1 text-sm text-stone-600">Let’s learn something fun today.</p></div>
-        {child.grade_level_name && <span className="rounded-full bg-white px-4 py-2 text-sm font-bold text-amber-900 shadow-sm">{child.grade_level_name}</span>}
+        <div><p className="text-sm font-bold text-cyan-300">{greeting.amharic}</p><h1 className="text-2xl font-black tracking-tight sm:text-3xl">Hi, {firstName}! <span aria-hidden="true">☀️</span></h1><p className="mt-1 text-sm text-indigo-200">Choose a subject and start your adventure.</p></div>
+        {child.grade_level_name && <span className="rounded-full bg-indigo-800 px-4 py-2 text-sm font-bold text-white shadow-sm">{child.grade_level_name}</span>}
       </header>
+
+      <section aria-labelledby="subjects-heading">
+        <div className="mb-3 flex items-end justify-between"><div><p className="text-xs font-black uppercase tracking-wider text-cyan-300">Your learning world</p><h2 id="subjects-heading" className="text-xl font-black">Pick a subject</h2></div><Link to="/child/courses" className="text-sm font-bold text-cyan-200">All courses →</Link></div>
+        {subjects.length ? <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{subjects.map((subject, index) => <Link key={subject.id} to={`/child/courses?subject=${subject.id}`} className="rounded-2xl border border-indigo-600 bg-gradient-to-br from-[#252b8a] to-[#15194f] p-5 shadow-lg transition hover:-translate-y-1 hover:border-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"><span className="text-3xl" aria-hidden="true">{['📘','🎨','🔢','🌱','🔬'][index % 5]}</span><h3 className="mt-3 text-lg font-black">{subject.name}</h3><p className="mt-1 text-sm text-indigo-200">{subject.course_count} courses · {subject.lesson_count} lessons</p><div className="mt-3 h-2 overflow-hidden rounded-full bg-indigo-950"><div className="h-full rounded-full bg-cyan-300" style={{ width: `${subject.progress}%` }} /></div><p className="mt-2 text-xs font-bold text-cyan-200">{subject.progress}% complete · Explore →</p></Link>)}</div> : <p className="rounded-2xl border border-indigo-700 bg-indigo-900/60 p-5 text-indigo-100">No subjects have been assigned to {child.grade_level_name || 'your grade'} yet. Your school administrator manages grade subjects.</p>}
+      </section>
+
+      {lesson && <section className="rounded-2xl border border-indigo-700 bg-[#171c68] p-5"><p className="text-xs font-black uppercase tracking-wider text-cyan-300">Continue learning</p><h2 className="mt-1 text-xl font-black">{lesson.title}</h2><p className="mt-1 text-sm text-indigo-200">{lesson.course_title}</p><Link to={`/child/lessons/${lesson.id}`} className="mt-4 inline-flex rounded-xl bg-cyan-300 px-5 py-3 font-black text-indigo-950">Continue →</Link></section>}
 
       {recommendationNotice && <p role="status" className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">{recommendationNotice}</p>}
 
       {recommendation ? <RecommendedLesson recommendation={recommendation} onStart={onStartRecommendation} starting={startingRecommendationId === recommendation.id} /> : lesson ? <ContinueLesson lesson={lesson} /> : courses[0] ? <CourseWelcome course={courses[0]} /> : <section className="rounded-[2rem] border-2 border-dashed border-amber-200 bg-white px-6 py-12 text-center"><span className="text-6xl" aria-hidden="true">📚</span><h2 className="mt-4 text-2xl font-black">Your lessons are on the way!</h2><p className="mx-auto mt-2 max-w-md text-stone-600">Your teacher will add a lesson here soon. Come back and learn together.</p></section>}
 
-      <section className="rounded-[1.6rem] bg-white px-5 py-5 shadow-sm sm:px-7" aria-label="Today's learning steps">
+      <section className="rounded-[1.6rem] border border-indigo-700 bg-[#171c68] px-5 py-5 shadow-sm sm:px-7" aria-label="Today's learning steps">
         <div className="mb-4 flex items-center justify-between"><div><p className="text-xs font-black uppercase tracking-wider text-amber-700">Your lesson adventure</p><h2 className="text-xl font-black">Today’s learning steps</h2></div><span className="text-3xl" aria-hidden="true">🧭</span></div>
         <ol className="grid gap-3 sm:grid-cols-2">
-          {learningSteps.map((step, index) => <li key={step.title} className="flex items-center gap-3 rounded-2xl bg-[#fffaf0] p-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500 text-lg font-black text-white" aria-hidden="true">{step.icon}</span><span><span className="block font-bold">{step.title}</span><span className="block text-xs text-stone-500">Step {index + 1} · {step.detail}</span></span></li>)}
+          {learningSteps.map((step, index) => <li key={step.title} className="flex items-center gap-3 rounded-2xl bg-indigo-950/70 p-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-cyan-400 text-lg font-black text-indigo-950" aria-hidden="true">{step.icon}</span><span><span className="block font-bold">{step.title}</span><span className="block text-xs text-indigo-200">Step {index + 1} · {step.detail}</span></span></li>)}
         </ol>
       </section>
 
-      <section aria-label="Your progress" className="grid grid-cols-3 divide-x divide-amber-100 rounded-3xl border border-amber-100 bg-white py-4 shadow-sm">
+      <section aria-label="Your progress" className="grid grid-cols-3 divide-x divide-indigo-700 rounded-3xl border border-indigo-700 bg-[#171c68] py-4 shadow-sm">
         <ProgressItem icon="📘" value={stats.total_courses || courses.length} label="My courses" />
         <ProgressItem icon="✅" value={(stats.completed_activities || 0) + (stats.completed_quizzes || 0)} label="Things I did" />
         <ProgressItem icon="🔥" value={data?.learning_streak || 0} label="Day streak" />

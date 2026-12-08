@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   MdGrading,
   MdSearch,
@@ -31,6 +31,7 @@ const FEEDBACK_PRESETS = [
 ];
 
 export default function InstructorSubmissions() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [submissions, setSubmissions] = useState([]);
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -54,6 +55,16 @@ export default function InstructorSubmissions() {
   useEffect(() => {
     loadSubmissions();
   }, [statusFilter, selectedCourse]);
+
+  useEffect(() => {
+    const targetId = searchParams.get('submissionId');
+    if (!targetId || loading || submissions.length === 0) return;
+    const match = submissions.find((s) => String(s.id) === String(targetId));
+    if (match) {
+      openGradeModal(match);
+      setSearchParams({}, { replace: true });
+    }
+  }, [submissions, loading, searchParams, setSearchParams]);
 
   async function loadCourses() {
     try {
@@ -181,7 +192,7 @@ export default function InstructorSubmissions() {
     <InstructorLayout>
       <div className="max-w-7xl mx-auto space-y-6 pb-16">
         {/* Header Banner */}
-        <div className="bg-gradient-to-r from-indigo-700 via-indigo-600 to-purple-700 rounded-3xl p-6 sm:p-7 text-white shadow-xl relative overflow-hidden">
+        <div className="bg-gradient-to-r from-[#0f2357] via-[#173b8f] to-[#1d4ed8] rounded-3xl p-6 sm:p-7 text-white shadow-lg relative overflow-hidden">
           <div className="absolute -top-12 -right-12 w-48 h-48 bg-white/10 rounded-full blur-2xl pointer-events-none" />
 
           <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
