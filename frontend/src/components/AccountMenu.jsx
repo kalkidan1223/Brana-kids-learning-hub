@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { MdCameraAlt, MdClose, MdLock } from 'react-icons/md';
 import axiosClient from '../api/axiosClient';
 import { resolveFileUrl } from '../utils/fileUrl';
+import ParentPinPrompt from './ParentPinPrompt';
 
 export default function AccountMenu({ user, showName = false }) {
   const [open, setOpen] = useState(false);
@@ -13,6 +14,7 @@ export default function AccountMenu({ user, showName = false }) {
   const [savingPassword, setSavingPassword] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [parentPinAction, setParentPinAction] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -75,6 +77,7 @@ export default function AccountMenu({ user, showName = false }) {
       setError('New password and confirmation do not match.');
       return;
     }
+
     if (newPassword.length < 8) {
       setError('Password must be at least 8 characters long.');
       return;
@@ -102,7 +105,12 @@ export default function AccountMenu({ user, showName = false }) {
     <div>
       <button
         type="button"
-        onClick={() => { setOpen(true); setError(''); setMessage(''); }}
+        onClick={() => {
+          setError('');
+          setMessage('');
+          if (user?.role === 'student') setParentPinAction('account');
+          else setOpen(true);
+        }}
         aria-label="Open account settings"
         title="Account settings"
         className="flex items-center gap-2 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
@@ -208,6 +216,16 @@ export default function AccountMenu({ user, showName = false }) {
             </form>
           </section>
         </div>
+      )}
+      {parentPinAction && (
+        <ParentPinPrompt
+          action={parentPinAction}
+          onCancel={() => setParentPinAction('')}
+          onVerified={() => {
+            setParentPinAction('');
+            setOpen(true);
+          }}
+        />
       )}
     </div>
   );

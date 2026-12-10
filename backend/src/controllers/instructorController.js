@@ -797,6 +797,9 @@ async function listQuizzes(req, res, next) {
          q.instructions,
          q.passing_score,
          q.max_score,
+         q.attempt_limit,
+         q.shuffle_questions,
+         q.show_result_immediately,
          q.status,
          q.time_limit_seconds,
          q.created_at,
@@ -822,7 +825,8 @@ async function listQuizzes(req, res, next) {
          AND ($3::int IS NULL OR l.id = $3)
          AND ($4::varchar IS NULL OR q.title ILIKE '%' || $4 || '%' OR q.description ILIKE '%' || $4 || '%')
        GROUP BY q.id, q.lesson_id, q.title, q.description, q.instructions, q.passing_score,
-                q.max_score, q.status, q.time_limit_seconds, q.created_at,
+                q.max_score, q.attempt_limit, q.shuffle_questions, q.show_result_immediately,
+                q.status, q.time_limit_seconds, q.created_at,
                 l.title, c.id, c.title, gl.name
        ORDER BY q.created_at DESC`,
       [

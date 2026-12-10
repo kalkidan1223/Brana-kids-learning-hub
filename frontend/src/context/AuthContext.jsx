@@ -69,9 +69,9 @@ export function AuthProvider({ children }) {
     setUser(userData);
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async ({ fromChildPortal = false } = {}) => {
     try {
-      await axiosClient.post('/auth/logout');
+      await axiosClient.post(fromChildPortal ? '/auth/child/logout' : '/auth/logout');
     } catch {}
     if (typeof window !== 'undefined') {
       sessionStorage.clear();

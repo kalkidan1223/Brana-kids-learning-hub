@@ -1,0 +1,2 @@
+ALTER TABLE parents
+  ADD COLUMN IF NOT EXISTS parental_pin_hash VARCHAR(255);

@@ -45,6 +45,7 @@ import InstructorQuizzes from './pages/instructor/InstructorQuizzes';
 import InstructorProgress from './pages/instructor/InstructorProgress';
 import InstructorSubmissions from './pages/instructor/InstructorSubmissions';
 import InstructorQuizManage from './pages/instructor/InstructorQuizManage';
+import InstructorQuizEdit from './pages/instructor/InstructorQuizEdit';
 import InstructorActivitySubmissions from './pages/instructor/InstructorActivitySubmissions';
 import InstructorStudentProfile from './pages/instructor/InstructorStudentProfile';
 import InstructorStudents from './pages/instructor/InstructorStudents';
@@ -371,6 +372,14 @@ export default function App() {
         element={
           <ProtectedRoute roles={['instructor', 'admin']}>
             <InstructorLessonCreate />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/instructor/quizzes/:id/edit"
+        element={
+          <ProtectedRoute roles={['instructor', 'admin']}>
+            <InstructorQuizEdit />
           </ProtectedRoute>
         }
       />

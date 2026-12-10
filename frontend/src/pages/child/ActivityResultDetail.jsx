@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import axiosClient from '../../api/axiosClient';
+import { resolveFileUrl } from '../../utils/fileUrl';
 
 export default function ActivityResultDetail() {
   const { submissionId } = useParams();
@@ -151,7 +152,7 @@ export default function ActivityResultDetail() {
             <div className="bg-gray-50 rounded-xl p-4">
               <p className="text-sm font-bold text-gray-500 mb-2">Submitted Work</p>
               <a
-                href={result.submission_url}
+                href={resolveFileUrl(result.submission_url)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white font-bold rounded-xl hover:bg-green-700 transition"

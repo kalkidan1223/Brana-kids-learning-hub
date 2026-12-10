@@ -94,6 +94,7 @@ CREATE TABLE parents (
     emergency_contact VARCHAR(20),
     date_of_birth   DATE,
     guardian_relationship VARCHAR(50) NOT NULL DEFAULT 'parent',
+    parental_pin_hash VARCHAR(255),
     in_person_verified BOOLEAN NOT NULL DEFAULT FALSE,
     verification_notes TEXT,
     verified_by     BIGINT REFERENCES users(id) ON DELETE SET NULL,
