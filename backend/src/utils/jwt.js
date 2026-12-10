@@ -25,6 +25,23 @@ function verifyRefreshToken(token) {
   return jwt.verify(token, process.env.JWT_REFRESH_SECRET);
 }
 
+function signParentPinApprovalToken(userId, action, childId) {
+  return jwt.sign(
+    {
+      sub: String(userId),
+      purpose: 'parent-pin-approval',
+      action,
+      ...(childId ? { child_id: String(childId) } : {}),
+    },
+    process.env.JWT_ACCESS_SECRET,
+    { expiresIn: '3m' }
+  );
+}
+
+function verifyParentPinApprovalToken(token) {
+  return jwt.verify(token, process.env.JWT_ACCESS_SECRET);
+}
+
 // Refresh tokens are stored hashed (never in plaintext) so a leaked DB
 // doesn't hand out usable tokens.
 function hashToken(token) {
@@ -34,7 +51,9 @@ function hashToken(token) {
 module.exports = {
   signAccessToken,
   signRefreshToken,
+  signParentPinApprovalToken,
   verifyAccessToken,
   verifyRefreshToken,
+  verifyParentPinApprovalToken,
   hashToken,
 };
