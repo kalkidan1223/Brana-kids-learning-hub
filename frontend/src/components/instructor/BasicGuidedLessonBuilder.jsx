@@ -21,6 +21,7 @@ import {
 } from '../../utils/subjectPresets';
 
 const CONTENT_TYPES = [
+  { id: 'sentence', label: 'Sentence + Audio', icon: MdAudiotrack, desc: 'Write a sentence and record or upload its spoken audio' },
   { id: 'card',  label: 'Learning Card',        icon: MdStyle,     desc: 'Character, number, or vocabulary card with symbol & meaning' },
   { id: 'text',  label: 'Text & Explanation',   icon: MdTextFields, desc: 'Simple explanations, stories, or instructions' },
   { id: 'audio', label: 'Audio & Pronunciation', icon: MdAudiotrack, desc: 'Voice recording or pronunciation guide' },
@@ -29,6 +30,11 @@ const CONTENT_TYPES = [
 ];
 
 const PRACTICE_TYPES = [
+  { id: 'write_word', label: 'Write a Word', icon: '✍️', desc: 'Enter a word for the child to trace and write' },
+  { id: 'write_sentence', label: 'Write a Sentence', icon: '📝', desc: 'Enter a sentence for the child to trace and write' },
+  { id: 'write_name', label: 'Write Your Name', icon: '👤', desc: 'The child traces the name saved in their profile' },
+  { id: 'arrange_word', label: 'Arrange a Word / Fidel', icon: '🔤', desc: 'Reorder letters to form the instructor’s word' },
+  { id: 'arrange_sentence', label: 'Arrange a Sentence', icon: '🧩', desc: 'Reorder words to form the instructor’s sentence' },
   { id: 'matching',        label: 'Matching Pairs',           icon: '🔗', desc: 'Connect matching words, pictures, or letters' },
   { id: 'listening',       label: 'Listen & Pick',            icon: '🎧', desc: 'Hear sound & pick matching word, animal, symbol, or letter' },
   { id: 'letter_tracing',  label: 'Write / Trace Sequence',   icon: '✏️', desc: 'Trace letters (ሀ, ሁ, ሂ...) or numbers in order' },
@@ -531,12 +537,14 @@ function VoiceAudioControl({
   );
 }
 
-export default function BasicGuidedLessonBuilder({ initialCourseId, courses = [], onCancel }) {
+export default function BasicGuidedLessonBuilder({ initialCourseId, initialLessonId, courses = [], onCancel }) {
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const [saving, setSaving] = useState(false);
+  const [loadingLesson, setLoadingLesson] = useState(Boolean(initialLessonId));
   const [error, setError] = useState('');
   const [status, setStatus] = useState('active');
+  const originalIds = useRef({ materials: [], videos: [], activities: [] });
 
   // ── Step 1: Lesson Info ──────────────────────────────────────────────────
   const [info, setInfo] = useState({
@@ -564,6 +572,94 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
 
   // ── Step 3: Practice Activities ──────────────────────────────────────────
   const [practiceBlocks, setPracticeBlocks] = useState([]);
+  const [curriculumObjectives, setCurriculumObjectives] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    axiosClient.get('/curriculum-objectives')
+      .then(({ data }) => { if (!cancelled) setCurriculumObjectives(data.objectives || []); })
+      .catch(() => { if (!cancelled) setCurriculumObjectives([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!initialLessonId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axiosClient.get(`/lessons/${initialLessonId}`);
+        if (cancelled) return;
+        const lesson = data.lesson || {};
+        const materials = data.materials || [];
+        const videos = data.videos || [];
+        const activities = data.activities || [];
+        originalIds.current = {
+          materials: materials.filter(x => x.status === 'active').map(x => String(x.id)),
+          videos: videos.filter(x => x.status === 'active').map(x => String(x.id)),
+          activities: activities.filter(x => x.status === 'active').map(x => String(x.id)),
+        };
+        setInfo({
+          course_id: String(lesson.course_id || initialCourseId || ''),
+          title: lesson.title || '',
+          description: lesson.description || '',
+          learning_objectives: lesson.learning_objectives || '',
+          estimated_duration_minutes: lesson.estimated_duration_minutes || 15,
+          order_index: lesson.order_index || 0,
+        });
+        setStatus(lesson.status || 'active');
+
+        const resourceOrder = new Map((data.resources || []).map((r, i) => [`${r.resource_type}:${r.resource_id}`, i]));
+        const sorted = (items, type) => [...items]
+          .filter(x => x.status === 'active')
+          .sort((a, b) => (resourceOrder.get(`${type}:${a.id}`) ?? Number.MAX_SAFE_INTEGER) - (resourceOrder.get(`${type}:${b.id}`) ?? Number.MAX_SAFE_INTEGER));
+        const content = [
+          ...sorted(materials, 'material').map(m => {
+            const metadata = typeof m.metadata === 'string' ? (() => { try { return JSON.parse(m.metadata); } catch { return {}; } })() : (m.metadata || {});
+            const blockType = metadata.type === 'sentence_example' ? 'sentence'
+              : metadata.type === 'learning_card' ? 'card'
+              : metadata.type === 'audio_block' || m.type === 'audio' ? 'audio'
+                : metadata.type === 'image_block' || m.type === 'image' ? 'image'
+                  : m.type === 'document' || m.type === 'pdf' ? 'text' : 'card';
+            return {
+              id: `material-${m.id}`, material_id: String(m.id), original_metadata: metadata,
+              block_type: blockType, title: m.title || '', description: m.description || '',
+              symbol: metadata.symbol || '', word: metadata.word || '', translation: metadata.translation || '',
+              sentence: metadata.sentence || (metadata.type === 'sentence_example' ? m.content || '' : ''),
+              audio_url: metadata.audio_url || (blockType === 'audio' ? m.file_url : '') || '',
+              content: m.content || '', transcript: blockType === 'audio' ? (m.content || '') : '',
+              file_url: m.file_url || '', caption: m.content || m.description || '',
+            };
+          }),
+          ...sorted(videos, 'video').map(v => ({
+            id: `video-${v.id}`, video_id: String(v.id), block_type: 'video', title: v.title || '',
+            video_url: v.video_url || '', instructions: v.description || '',
+          })),
+        ].sort((a, b) => (resourceOrder.get(`${a.material_id ? 'material' : 'video'}:${a.material_id || a.video_id}`) ?? 0) - (resourceOrder.get(`${b.material_id ? 'material' : 'video'}:${b.material_id || b.video_id}`) ?? 0));
+        const isEmptyIntro = (block) => block.block_type === 'card'
+          && /introduction\s+card/i.test(block.title || '')
+          && !block.symbol && !block.word && !block.audio_url && !block.description;
+        setContentBlocks(content.filter((block) => !isEmptyIntro(block)));
+        setPracticeBlocks(sorted(activities, 'activity').map(a => {
+          const config = typeof a.activity_config === 'string' ? (() => { try { return JSON.parse(a.activity_config); } catch { return {}; } })() : (a.activity_config || {});
+          return {
+            ...config,
+            activity_mode: config.activity_mode === 'name_writing' ? 'guided_writing' : config.activity_mode,
+            writing_kind: config.writing_kind || (config.activity_mode === 'name_writing' ? 'name' : ''),
+            target_text: config.target_text || (config.activity_mode === 'name_writing' ? '' : config.target_name || ''),
+            id: `activity-${a.id}`, activity_id: String(a.id), activity_type: a.activity_type,
+            curriculum_objective_id: a.curriculum_objective_id ? String(a.curriculum_objective_id) : '',
+            title: a.title || '', instructions: a.instructions || '', original_config: config,
+            guide_sound: config.sound || '',
+          };
+        }));
+      } catch (err) {
+        if (!cancelled) setError(err.response?.data?.error || 'Could not load this guided lesson for editing.');
+      } finally {
+        if (!cancelled) setLoadingLesson(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [initialLessonId, initialCourseId]);
 
   // ── Fidel, English, Math & Science Pickers ─────────────────────────────
   const [fidelPickerOpen, setFidelPickerOpen] = useState(false);
@@ -588,14 +684,23 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
   };
 
   // ── Content block helpers ────────────────────────────────────────────────
+  const appendContentBlock = (block) => setContentBlocks((prev) => {
+    const hasOnlyEmptyIntro = prev.length === 1
+      && prev[0].block_type === 'card'
+      && /introduction\s+card/i.test(prev[0].title || '')
+      && !prev[0].symbol && !prev[0].word && !prev[0].audio_url && !prev[0].description;
+    return hasOnlyEmptyIntro ? [block] : [...prev, block];
+  });
+
   const addContentBlock = (type) => {
     const id = `block-${Date.now()}`;
     const base = { id, block_type: type, title: '', description: '' };
-    if (type === 'card')  return setContentBlocks(prev => [...prev, { ...base, title: 'Learning Card', symbol: '', word: '', translation: '', audio_url: '' }]);
-    if (type === 'text')  return setContentBlocks(prev => [...prev, { ...base, title: 'Read Along', content: '' }]);
-    if (type === 'audio') return setContentBlocks(prev => [...prev, { ...base, title: 'Listen & Repeat', audio_url: '', transcript: '' }]);
-    if (type === 'video') return setContentBlocks(prev => [...prev, { ...base, title: 'Fun Video', video_url: '', instructions: '' }]);
-    if (type === 'image') return setContentBlocks(prev => [...prev, { ...base, title: 'Picture', file_url: '', caption: '' }]);
+    if (type === 'card')  return appendContentBlock({ ...base, title: 'Learning Card', symbol: '', word: '', translation: '', audio_url: '' });
+    if (type === 'sentence') return appendContentBlock({ ...base, title: 'Sentence Example', sentence: '', audio_url: '' });
+    if (type === 'text')  return appendContentBlock({ ...base, title: 'Read Along', content: '' });
+    if (type === 'audio') return appendContentBlock({ ...base, title: 'Listen & Repeat', audio_url: '', transcript: '' });
+    if (type === 'video') return appendContentBlock({ ...base, title: 'Fun Video', video_url: '', instructions: '' });
+    if (type === 'image') return appendContentBlock({ ...base, title: 'Picture', file_url: '', caption: '' });
   };
   const removeContentBlock = (id) => setContentBlocks(prev => prev.filter(b => b.id !== id));
   const updateContentBlock = (id, field, value) =>
@@ -868,6 +973,25 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
   const addPracticeBlock = (type) => {
     const id = `practice-${Date.now()}`;
     const base = { id, activity_type: type, title: '', instructions: 'Choose the correct answer' };
+    if (['write_word', 'write_sentence', 'write_name'].includes(type)) {
+      const kind = type.replace('write_', '');
+      const label = kind === 'name' ? 'Name' : kind === 'word' ? 'Word' : 'Sentence';
+      return setPracticeBlocks(prev => [...prev, {
+        ...base, activity_type: 'writing', activity_mode: 'guided_writing', writing_kind: kind,
+        title: kind === 'name' ? 'Write Your Name' : `Write a ${label}`,
+        instructions: kind === 'name' ? 'Trace and write your name.' : `Trace and write the ${kind}.`, target_text: '',
+      }]);
+    }
+    if (type === 'arrange_word' || type === 'arrange_sentence') {
+      const sentence = type === 'arrange_sentence';
+      return setPracticeBlocks(prev => [...prev, {
+        ...base, activity_type: 'drag_and_drop', activity_mode: 'text_arranging',
+        arrange_unit: sentence ? 'word' : 'character',
+        title: sentence ? 'Arrange a Sentence' : 'Arrange a Word / Fidel',
+        instructions: sentence ? 'Put the words in the right order.' : 'Put the letters in the right order.',
+        target_text: '',
+      }]);
+    }
     if (type === 'matching')        return setPracticeBlocks(prev => [...prev, { ...base, title: 'Match the Pairs', pairs: [{ left: '', right: '' }, { left: '', right: '' }] }]);
     if (type === 'counting')        return setPracticeBlocks(prev => [...prev, { ...base, title: 'Counting Fun', target_count: 3, item_emoji: '⭐', options: ['1', '2', '3', '4'], correct_answer: '3' }]);
     if (type === 'multiple_choice') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Practice Question', question: '', options: ['', '', '', ''], correct_answer: '' }]);
@@ -922,6 +1046,15 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             text_content: b.description || `${b.symbol || ''} - ${b.word || ''}`,
           },
         });
+      } else if (b.block_type === 'sentence') {
+        res.push({
+          id: b.id, resource_type: 'material', title: b.title || 'Sentence Example',
+          description: b.description || '', status: 'not_started',
+          content: {
+            material_type: 'other', text_content: b.sentence || '',
+            metadata: { type: 'sentence_example', card_type: 'sentence', sentence: b.sentence || '', audio_url: b.audio_url || '' },
+          },
+        });
       } else if (b.block_type === 'text') {
         res.push({
           id: b.id, resource_type: 'material',
@@ -963,6 +1096,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
           instructions: p.instructions || '',
           max_score: 10,
           activity_config: {
+            activity_mode: p.activity_mode || '',
+            writing_kind: p.writing_kind || '',
+            arrange_unit: p.arrange_unit || '',
+            target_text: p.target_text || '',
+            sentence: p.sentence || '',
+            target_name: p.target_name || '',
             question: p.question,
             options: p.options,
             correct_answer: p.correct_answer,
@@ -1002,10 +1141,31 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
     setError('');
     if (!info.course_id) { setError('Please select a course.'); setStep(1); return; }
     if (!info.title.trim()) { setError('Please provide a lesson title.'); setStep(1); return; }
+    if (contentBlocks.some((block) => block.block_type === 'sentence' && !String(block.sentence || '').trim())) {
+      setError('Write the sentence for each Sentence + Audio learning card.'); setStep(2); return;
+    }
+    if (practiceBlocks.some((p) => (p.activity_mode === 'text_arranging' || (p.activity_mode === 'guided_writing' && p.writing_kind !== 'name')) && !String(p.target_text || '').trim())) {
+      setError('Enter the word, sentence, or name for each writing or arranging activity.'); setStep(3); return;
+    }
+    if (practiceBlocks.some((p) => p.activity_mode === 'text_arranging' && (p.arrange_unit === 'word'
+      ? String(p.target_text || '').trim().split(/\s+/).filter(Boolean).length
+      : Array.from(String(p.target_text || '').replace(/\s/g, '')).length) < 2)) {
+      setError('Enter at least two words or characters to arrange.'); setStep(3); return;
+    }
     setSaving(true);
     try {
-      // 1. Create lesson
-      const { data: lessonData } = await axiosClient.post(`/courses/${info.course_id}/lessons`, {
+      let lesson;
+      if (initialLessonId) {
+        const { data } = await axiosClient.put(`/lessons/${initialLessonId}`, {
+          title: info.title.trim(),
+          description: info.description.trim() || null,
+          learning_objectives: info.learning_objectives.trim() || null,
+          estimated_duration_minutes: Number(info.estimated_duration_minutes) || 15,
+        });
+        lesson = data.lesson;
+        await axiosClient.patch(`/lessons/${initialLessonId}/status`, { status });
+      } else {
+        const { data } = await axiosClient.post(`/courses/${info.course_id}/lessons`, {
         title: info.title.trim(),
         description: info.description.trim() || null,
         learning_objectives: info.learning_objectives.trim() || null,
@@ -1014,7 +1174,11 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         status,
         difficulty_level: 'beginner',
       });
-      const lesson = lessonData.lesson;
+        lesson = data.lesson;
+      }
+
+      const savedResourceKeys = [];
+      const retained = { materials: new Set(), videos: new Set(), activities: new Set() };
 
       // 2. Create content blocks
       for (const b of contentBlocks) {
@@ -1037,35 +1201,59 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                 order: f.order,
               },
             };
-            await axiosClient.post(`/lessons/${lesson.id}/materials`, payload);
+            const { data } = b.material_id
+              ? await axiosClient.patch(`/materials/${b.material_id}`, payload)
+              : await axiosClient.post(`/lessons/${lesson.id}/materials`, payload);
+            const id = String(data.material?.id || b.material_id);
+            retained.materials.add(id);
+            savedResourceKeys.push(`material:${id}`);
           }
         } else if (b.block_type === 'video') {
           if (!b.video_url?.trim()) continue;
-          await axiosClient.post(`/lessons/${lesson.id}/videos`, {
+          const payload = {
             title: b.title.trim() || 'Video Lesson',
             video_url: b.video_url.trim(),
             description: b.instructions || null,
             source_type: b.video_url.includes('youtube') || b.video_url.includes('youtu.be') ? 'youtube'
               : b.video_url.includes('vimeo') ? 'vimeo' : 'upload',
-          });
+          };
+          const { data } = b.video_id
+            ? await axiosClient.patch(`/videos/${b.video_id}`, payload)
+            : await axiosClient.post(`/lessons/${lesson.id}/videos`, payload);
+          const id = String(data.video?.id || b.video_id);
+          retained.videos.add(id);
+          savedResourceKeys.push(`video:${id}`);
         } else {
           const payload = {
-            title: b.title.trim() || (b.block_type === 'card' ? `Card: ${b.symbol || b.word}` : b.block_type),
+            title: b.title.trim() || (b.block_type === 'card' ? `Card: ${b.symbol || b.word}` : b.block_type === 'sentence' ? 'Sentence Example' : b.block_type),
             description: b.description || b.caption || b.transcript || null,
-            type: b.block_type === 'card' ? 'other' : b.block_type === 'text' ? 'document' : b.block_type,
-            content: b.block_type === 'text' ? (b.content || '') : b.block_type === 'audio' ? (b.transcript || '') : null,
+            type: ['card', 'sentence'].includes(b.block_type) ? 'other' : b.block_type === 'text' ? 'document' : b.block_type,
+            content: b.block_type === 'text' ? (b.content || '') : b.block_type === 'audio' ? (b.transcript || '') : b.block_type === 'sentence' ? (b.sentence || '') : null,
             file_url: b.audio_url || b.file_url || null,
-            metadata: b.block_type === 'card'
-              ? { type: 'learning_card', symbol: b.symbol, word: b.word, translation: b.translation, audio_url: b.audio_url }
+            metadata: b.block_type === 'sentence'
+              ? { ...(b.original_metadata || {}), type: 'sentence_example', card_type: 'sentence', sentence: b.sentence || '', audio_url: b.audio_url || '' }
+              : b.block_type === 'card'
+              ? { ...(b.original_metadata || {}), type: 'learning_card', symbol: b.symbol, word: b.word, translation: b.translation, audio_url: b.audio_url }
               : { type: `${b.block_type}_block` },
           };
-          await axiosClient.post(`/lessons/${lesson.id}/materials`, payload);
+          const { data } = b.material_id
+            ? await axiosClient.patch(`/materials/${b.material_id}`, payload)
+            : await axiosClient.post(`/lessons/${lesson.id}/materials`, payload);
+          const id = String(data.material?.id || b.material_id);
+          retained.materials.add(id);
+          savedResourceKeys.push(`material:${id}`);
         }
       }
 
       // 3. Create practice activities
       for (const p of practiceBlocks) {
         const config = {
+          activity_mode: p.activity_mode || '',
+          writing_kind: p.writing_kind || '',
+          arrange_unit: p.arrange_unit || '',
+          target_text: p.target_text || '',
+          sentence: p.sentence || '',
+          target_name: p.target_name || '',
           question: p.question || p.instructions,
           options: p.options || [],
           correct_answer: p.correct_answer,
@@ -1094,14 +1282,37 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             question: p.question || `What is ${p.operation_a ?? 3} ${p.operator || '+'} ${p.operation_b ?? 2}?`,
           }] : []),
         };
-        await axiosClient.post(`/lessons/${lesson.id}/activities`, {
+        const payload = {
           title: p.title.trim() || 'Fun Practice',
           activity_type: p.activity_type,
           instructions: p.instructions || 'Follow the instructions to complete the exercise',
-          activity_config: config,
+          activity_config: { ...(p.original_config || {}), ...config },
+          curriculum_objective_id: p.curriculum_objective_id || null,
           max_score: 10,
           auto_gradable: true,
-        });
+          status: 'active',
+        };
+        const { data } = p.activity_id
+          ? await axiosClient.put(`/activities/${p.activity_id}`, payload)
+          : await axiosClient.post(`/lessons/${lesson.id}/activities`, payload);
+        const id = String(data.activity?.id || p.activity_id);
+        retained.activities.add(id);
+        savedResourceKeys.push(`activity:${id}`);
+      }
+
+      if (initialLessonId) {
+        for (const id of originalIds.current.materials) if (!retained.materials.has(id)) await axiosClient.patch(`/materials/${id}/status`, { status: 'inactive' });
+        for (const id of originalIds.current.videos) if (!retained.videos.has(id)) await axiosClient.patch(`/videos/${id}/status`, { status: 'inactive' });
+        for (const id of originalIds.current.activities) if (!retained.activities.has(id)) await axiosClient.patch(`/activities/${id}/status`, { status: 'inactive' });
+
+        const { data } = await axiosClient.get(`/lessons/${lesson.id}`);
+        const resources = data.resources || [];
+        const byKey = new Map(resources.map(r => [`${r.resource_type}:${r.resource_id}`, r]));
+        const ordered = [...savedResourceKeys, ...resources
+          .filter(r => r.resource_type === 'quiz' && !savedResourceKeys.includes(`${r.resource_type}:${r.resource_id}`))
+          .map(r => `${r.resource_type}:${r.resource_id}`)];
+        const resourceRows = ordered.map((key, i) => byKey.get(key) ? { id: byKey.get(key).id, display_order: i } : null).filter(Boolean);
+        if (resourceRows.length) await axiosClient.post(`/instructor/lessons/${lesson.id}/resources/reorder`, { resources: resourceRows });
       }
 
       navigate(`/instructor/courses/${lesson.course_id}/lessons/${lesson.id}`);
@@ -1110,6 +1321,10 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
       setSaving(false);
     }
   };
+
+  if (loadingLesson) {
+    return <div className="max-w-5xl mx-auto my-6 rounded-2xl bg-white p-10 text-center font-semibold text-slate-600">Loading guided lesson…</div>;
+  }
 
   // ── Shared nav buttons ───────────────────────────────────────────────────
   const NavBack = ({ to, label = 'Back' }) => (
@@ -1140,8 +1355,8 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             <span className="inline-block bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2">
               Guided Lesson Builder · Basic Levels (KG1 – Grade 2)
             </span>
-            <h2 className="text-2xl sm:text-3xl font-black drop-shadow-sm">Create an Interactive Child Lesson</h2>
-            <p className="text-white/90 text-sm mt-1">Build a visual learning experience step by step.</p>
+            <h2 className="text-2xl sm:text-3xl font-black drop-shadow-sm">{initialLessonId ? 'Edit Interactive Child Lesson' : 'Create an Interactive Child Lesson'}</h2>
+            <p className="text-white/90 text-sm mt-1">{initialLessonId ? 'Update this lesson’s cards, videos, and practice activities.' : 'Build a visual learning experience step by step.'}</p>
           </div>
           {onCancel && (
             <button onClick={onCancel} className="px-4 py-2 bg-white/20 hover:bg-white/30 rounded-xl font-bold text-sm backdrop-blur transition">
@@ -1355,7 +1570,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 pt-1">
               {CONTENT_TYPES.map((t) => {
                 const Icon = t.icon;
                 return (
@@ -1699,6 +1914,30 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                 )}
 
                 {/* Text block */}
+                {b.block_type === 'sentence' && (
+                  <div className="grid gap-4 rounded-xl border border-sky-200 bg-sky-50 p-4 md:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-sky-900">Sentence to teach</label>
+                      <textarea rows={4} value={b.sentence || ''}
+                        onChange={(e) => updateContentBlock(b.id, 'sentence', e.target.value)}
+                        placeholder="Write the sentence the child will learn..."
+                        className="w-full rounded-lg border border-sky-300 bg-white p-3 text-lg font-semibold" />
+                      <p className="mt-1 text-xs text-sky-800">This sentence appears as a learning example before the practice activities.</p>
+                    </div>
+                    <div>
+                      <label className="mb-2 block text-xs font-bold text-sky-900">Record or upload the sentence</label>
+                      <VoiceAudioControl
+                        audioUrl={b.audio_url || ''}
+                        onAudioChange={(url) => updateContentBlock(b.id, 'audio_url', url)}
+                        symbol="Sentence"
+                        word={b.sentence || ''}
+                        fallbackSpeak={() => speakWord(b.sentence || '')}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Text block */}
                 {b.block_type === 'text' && (
                   <div className="space-y-2">
                     <label className="text-xs font-bold text-slate-600">Story / Text Instruction</label>
@@ -1814,7 +2053,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-2">
                     <span className="w-7 h-7 rounded-full bg-emerald-500 text-white text-xs font-black flex items-center justify-center">{idx + 1}</span>
-                    <span className="text-xs font-black uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md">{p.activity_type.replace(/_/g, ' ')}</span>
+                    <span className="text-xs font-black uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md">{p.activity_mode === 'guided_writing' ? `Write a ${p.writing_kind || 'text'}` : p.activity_mode === 'text_arranging' ? (p.arrange_unit === 'word' ? 'Arrange a Sentence' : 'Arrange a Word / Fidel') : p.activity_mode === 'name_writing' ? 'Write a Name' : p.activity_mode === 'sentence_building' ? 'Build a Sentence' : p.activity_type.replace(/_/g, ' ')}</span>
                     <input type="text" value={p.title}
                       onChange={(e) => updatePracticeBlock(p.id, 'title', e.target.value)}
                       placeholder="Activity title..."
@@ -1834,6 +2073,46 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                     className="w-full rounded-lg border border-slate-300 p-2 text-sm"
                     placeholder="e.g. Tap the star to count, or match the letter!" />
                 </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-600">Learning skill (optional)</label>
+                  <select
+                    value={p.curriculum_objective_id || ''}
+                    onChange={(e) => updatePracticeBlock(p.id, 'curriculum_objective_id', e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
+                  >
+                    <option value="">No skill selected</option>
+                    {curriculumObjectives.map((objective) => (
+                      <option key={objective.id} value={String(objective.id)}>
+                        {objective.grade_level_name} · {objective.subject_name} · {objective.title || objective.objective_code}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-slate-500">The selected skill must match this course’s grade and subject.</p>
+                </div>
+
+                {['guided_writing', 'text_arranging'].includes(p.activity_mode) && (
+                  <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 space-y-2">
+                    {p.activity_mode === 'guided_writing' && p.writing_kind === 'name' ? (
+                      <>
+                        <p className="text-sm font-bold text-violet-950">The child’s own profile name will appear automatically.</p>
+                        <p className="text-xs text-violet-800">No name entry is needed. Each child sees and traces their own saved name.</p>
+                      </>
+                    ) : (
+                      <>
+                        <label className="block text-xs font-bold text-violet-900">
+                          {p.activity_mode === 'text_arranging' ? (p.arrange_unit === 'word' ? 'Sentence to arrange' : 'Word or Fidel to arrange') : `${p.writing_kind === 'word' ? 'Word' : 'Sentence'} to write`}
+                        </label>
+                        <textarea rows={p.activity_mode === 'text_arranging' && p.arrange_unit === 'word' || p.writing_kind === 'sentence' ? 3 : 1}
+                          value={p.target_text || ''}
+                          onChange={(e) => updatePracticeBlock(p.id, 'target_text', e.target.value)}
+                          className="w-full rounded-lg border border-violet-300 bg-white p-3 text-lg font-bold"
+                          placeholder={p.activity_mode === 'text_arranging' ? 'Enter the correct word or sentence. The child will arrange it.' : 'Enter the exact word or sentence the child should write'} />
+                        <p className="text-xs text-violet-800">{p.activity_mode === 'text_arranging' ? 'The child sees shuffled letters or words and arranges them into your correct answer.' : 'The child traces the guide character by character, then sends the writing.'}</p>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {/* Counting — only for pure counting, NOT math operations */}
                 {p.activity_type === 'counting' && !p.is_math_operation && (
@@ -2437,7 +2716,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             <button onClick={handleSaveAndPublish} disabled={saving}
               className="inline-flex items-center gap-2 px-8 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-base rounded-xl shadow-lg hover:scale-105 transition disabled:opacity-50">
               <MdSave className="text-xl" />
-              <span>{saving ? 'Saving to Database…' : status === 'active' ? 'Publish Lesson Now' : 'Save as Draft'}</span>
+              <span>{saving ? 'Saving to Database…' : initialLessonId ? 'Save Guided Changes' : status === 'active' ? 'Publish Lesson Now' : 'Save as Draft'}</span>
             </button>
           </div>
         </div>

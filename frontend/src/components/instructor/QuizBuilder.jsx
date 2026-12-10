@@ -36,6 +36,7 @@ const EMPTY_QUESTION = {
   points: '1',
   explanation: '',
   media_url: '',
+  curriculum_objective_id: '',
   selectedOptionIndex: 0,
   parseMatchingPairs: [
     { id: 1, question: '', answer: '' },
@@ -123,6 +124,7 @@ function toApiQuestion(q) {
       points: Number(q.points) || 1,
       explanation: q.explanation || null,
       options: { pairs: validPairs },
+      curriculum_objective_id: q.curriculum_objective_id || null,
       question_config: (q.media_url || (q.question_config?.media_url))
         ? { media_url: q.media_url || q.question_config?.media_url }
         : (q.question_config && Object.keys(q.question_config).length ? q.question_config : null),
@@ -138,6 +140,7 @@ function toApiQuestion(q) {
     points: Number(q.points) || 1,
     explanation: q.explanation || null,
     options, // Backend will JSON.stringify this
+    curriculum_objective_id: q.curriculum_objective_id || null,
     question_config: (q.media_url || (q.question_config?.media_url))
       ? { media_url: q.media_url || q.question_config?.media_url }
       : (q.question_config && Object.keys(q.question_config).length ? q.question_config : null),
@@ -147,6 +150,7 @@ function toApiQuestion(q) {
 export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) {
   const [settings, setSettings] = useState({ ...EMPTY_SETTINGS });
   const [questions, setQuestions] = useState([]);
+  const [curriculumObjectives, setCurriculumObjectives] = useState([]);
   const [questionForm, setQuestionForm] = useState({ ...EMPTY_QUESTION });
   const [mode, setMode] = useState('create');
   const [activeId, setActiveId] = useState(null);
@@ -200,6 +204,9 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
 
   useEffect(() => {
     if (!open) return;
+    axiosClient.get('/curriculum-objectives')
+      .then(({ data }) => setCurriculumObjectives(data.objectives || []))
+      .catch(() => setCurriculumObjectives([]));
     setPreview(false);
     setError('');
     setNotice('');
@@ -457,6 +464,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
       correct_answer: q.correct_answer || '',
       points: q.points || '1',
       explanation: q.explanation || '',
+      curriculum_objective_id: q.curriculum_objective_id ? String(q.curriculum_objective_id) : '',
       media_url: q.question_config?.media_url || '',
       selectedOptionIndex: 0,
       parseMatchingPairs: parseMatchingPairs
@@ -1280,6 +1288,21 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                   onChange={(e) => setQuestionForm((f) => ({ ...f, points: e.target.value }))}
                   className="w-full rounded-2xl border-2 border-gray-200 px-4 py-3 focus:border-blue-500 focus:outline-none transition"
                 />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-2">Learning skill (optional)</label>
+                <select
+                  value={questionForm.curriculum_objective_id || ''}
+                  onChange={(e) => setQuestionForm((f) => ({ ...f, curriculum_objective_id: e.target.value }))}
+                  className="w-full rounded-2xl border-2 border-gray-200 px-4 py-3 focus:border-blue-500 focus:outline-none transition"
+                >
+                  <option value="">No skill selected</option>
+                  {curriculumObjectives.map((objective) => (
+                    <option key={objective.id} value={objective.id}>
+                      {objective.subject_name} · {objective.grade_level_name} · {objective.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               {questionOptionsField()}
               {questionMediaField()}

@@ -1,8 +1,9 @@
-const { query } = require('../config/db');
+const { query, pool } = require('../config/db');
 const { resolvePins } = require('./homePinController');
 const { getLessonAccess, getResourceAccess } = require('../utils/learningAccess');
 const { getOrCreateRecommendation, startRecommendation } = require('../services/childLessonRecommendationService');
 const { gradeAnswer, correctAnswerText, formatMatchingAnswer, matchingScore } = require('../utils/quizGrading');
+const { gradeActivity } = require('../utils/activityGrading');
 
 /**
  * Helper: Resolve the active student record based on whether the logged in user
@@ -262,7 +263,10 @@ async function getDashboard(req, res, next) {
        FROM activities a
        JOIN lessons l ON l.id = a.lesson_id
        JOIN courses c ON c.id = l.course_id
-       LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $1
+       LEFT JOIN LATERAL (
+         SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $1
+         ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+       ) asub ON TRUE
        WHERE c.grade_level_id = $2 AND c.status = 'published' AND l.status = 'active'
          AND a.status IN ('active', 'published')
          AND asub.id IS NULL
@@ -615,7 +619,10 @@ async function getLesson(req, res, next) {
               COALESCE(sap.status, asub.status::text, 'not_started') as activity_status,
               (asub.status = 'graded' OR sap.status = 'completed') as is_completed
        FROM activities a
-       LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $2
+       LEFT JOIN LATERAL (
+         SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $2
+         ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+       ) asub ON TRUE
        LEFT JOIN student_activity_progress sap ON sap.activity_id = a.id AND sap.student_id = $2
        LEFT JOIN instructors i ON i.id = asub.reviewed_by
        LEFT JOIN users u ON u.id = i.user_id
@@ -639,7 +646,7 @@ async function getLesson(req, res, next) {
                 ELSE COALESCE(sqa.status, 'not_started')
                END) as quiz_status,
               (qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6)) as is_completed,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa_c WHERE sqa_c.quiz_id = q.id AND sqa_c.student_id = $2 AND sqa_c.status IN ('completed', 'failed', 'submitted')) as attempt_count
+              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa_c WHERE sqa_c.quiz_id = q.id AND sqa_c.student_id = $2 AND sqa_c.status IN ('completed', 'failed', 'submitted', 'expired')) as attempt_count
        FROM quizzes q
        LEFT JOIN LATERAL (
          SELECT id, score, total_points, submitted_at
@@ -721,7 +728,10 @@ async function getActivity(req, res, next) {
        FROM activities a
        JOIN lessons l ON l.id = a.lesson_id
        JOIN courses c ON c.id = l.course_id
-       LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $2
+       LEFT JOIN LATERAL (
+         SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $2
+         ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+       ) asub ON TRUE
        LEFT JOIN instructors i ON i.id = asub.reviewed_by
        LEFT JOIN users u ON u.id = i.user_id
        WHERE a.id = $1 AND a.status IN ('active', 'published')`,
@@ -791,75 +801,61 @@ async function submitActivity(req, res, next) {
       });
     }
 
+    if ((submitted_content === null || submitted_content === '') && !file_url) {
+      return res.status(400).json({ error: 'Add your answer before submitting this activity.' });
+    }
+
     const submittedBy = req.user.role === 'parent' ? 'parent' : 'student';
-
-    // Auto-grading for auto_gradable activities (matching, MCQ, counting, etc.)
-    let autoScore = null;
-    let initialStatus = 'pending';
-    if (body.score !== undefined && body.score !== null) {
-      autoScore = Number(body.score);
-      initialStatus = 'graded';
-    } else if (activity.auto_gradable) {
-      try {
-        const payload = JSON.parse(submitted_content || '{}');
-        if (payload.score !== undefined) {
-          autoScore = Number(payload.score);
-          initialStatus = 'graded';
-        } else if (body.auto_graded || activity.activity_type === 'matching') {
-          autoScore = Number(activity.max_score || 100);
-          initialStatus = 'graded';
-        }
-      } catch (e) {
-        if (body.auto_graded) {
-          autoScore = Number(activity.max_score || 100);
-          initialStatus = 'graded';
-        }
-      }
-    }
-
-    // Upsert submission
-    const existing = await query(
-      'SELECT * FROM activity_submissions WHERE activity_id = $1 AND student_id = $2',
-      [activityId, child.id]
-    );
-
-    const oneTimeTracingTypes = new Set(['letter_tracing', 'number_tracing', 'writing']);
-    if (
-      oneTimeTracingTypes.has(String(activity.activity_type || '').toLowerCase()) &&
-      existing.rows[0]?.status === 'graded'
-    ) {
-      return res.json({
-        success: true,
-        submission: existing.rows[0],
-        already_completed: true,
-        message: 'This tracing practice has already been completed.',
-      });
-    }
-
+    // Activity scores are always computed from the saved instructor answer key.
+    // Client-supplied score/auto_graded flags are intentionally ignored.
+    const grade = activity.auto_gradable ? gradeActivity(activity, submitted_content) : null;
+    const autoScore = grade ? Math.min(Number(activity.max_score || 100), Math.max(0, Number(grade.score))) : null;
+    const initialStatus = autoScore === null ? 'pending' : 'graded';
+    const client = await pool.connect();
     let subResult;
-    if (existing.rows.length > 0) {
-      subResult = await query(
-        `UPDATE activity_submissions
-         SET submission_text = $1, submission_url = $2, submitted_by = $3,
-             submitted_at = now(), status = $4, score = COALESCE($5, score)
-         WHERE id = $6
-         RETURNING *`,
-        [submitted_content, file_url || null, submittedBy, initialStatus, autoScore, existing.rows[0].id]
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))', [child.id, activityId]);
+      const existing = await client.query(
+        `SELECT * FROM activity_submissions
+         WHERE activity_id = $1 AND student_id = $2
+         ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,
+        [activityId, child.id]
       );
-    } else {
-      subResult = await query(
-        `INSERT INTO activity_submissions (student_id, activity_id, submitted_by, submission_text, submission_url, status, score)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+      if (existing.rows[0] && !activity.allow_resubmission) {
+        if (existing.rows[0].status === 'graded' || existing.rows[0].status === 'reviewed') {
+          await client.query('COMMIT');
+          return res.json({ success: true, submission: existing.rows[0], already_completed: true });
+        }
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Your answer is waiting for your teacher to review it.' });
+      }
+
+      const attemptNumber = Number(existing.rows[0]?.attempt_number || 0) + 1;
+      subResult = await client.query(
+        `INSERT INTO activity_submissions (
+           student_id, activity_id, submitted_by, submission_text, submission_url,
+           status, score, percentage, attempt_number
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7,
+                   CASE WHEN $7::numeric IS NULL OR $8::numeric <= 0 THEN NULL ELSE ($7::numeric / $8::numeric) * 100 END,
+                   $9)
          RETURNING *`,
-        [child.id, activityId, submittedBy, submitted_content, file_url || null, initialStatus, autoScore]
+        [child.id, activityId, submittedBy, submitted_content, file_url || null, initialStatus,
+          autoScore, Number(activity.max_score || 100), attemptNumber]
       );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
 
     // Derived progress tables. The submission above is the authoritative record,
     // so a failure in these auxiliary writes must never tell the child that the
     // submission failed (previously a bad column here caused exactly that).
     try {
-      const actProgStatus = initialStatus === 'graded' ? 'completed' : 'submitted';
+      const actProgStatus = initialStatus === 'graded' ? 'completed' : 'awaiting_review';
       await query(
         `INSERT INTO student_activity_progress (
           student_id, activity_id, status, progress_percentage,
@@ -876,7 +872,7 @@ async function submitActivity(req, res, next) {
           child.id,
           activityId,
           actProgStatus,
-          initialStatus === 'graded' ? 100 : 80,
+          initialStatus === 'graded' ? 100 : 0,
           initialStatus === 'graded' ? new Date() : null,
         ]
       );
@@ -886,7 +882,7 @@ async function submitActivity(req, res, next) {
         'SELECT id FROM lesson_resources WHERE lesson_id = $1 AND resource_type = $2 AND resource_id = $3',
         [activity.lesson_id, 'activity', activityId]
       );
-      if (lrRes.rows.length > 0) {
+      if (lrRes.rows.length > 0 && initialStatus === 'graded') {
         await query(
           `INSERT INTO student_resource_progress (
             student_id, lesson_resource_id, status, progress_percentage,
@@ -903,7 +899,8 @@ async function submitActivity(req, res, next) {
         );
       }
 
-      // Update overall lesson progress
+      // Pending handwriting, speaking, reading, and tracing stays locked until
+      // a teacher records a review; submitted work is not lesson completion.
       await updateLessonProgress(child.id, activity.course_id, activity.lesson_id);
     } catch (progressErr) {
       // The submission is already saved — log and continue rather than 500.
@@ -958,21 +955,23 @@ async function getQuiz(req, res, next) {
     const questionsRes = await query(
       `SELECT id, quiz_id, question_text, question_type, options, points, order_index, question_config
        FROM quiz_questions
-       WHERE quiz_id = $1
+       WHERE quiz_id = $1 AND is_active = TRUE
        ORDER BY order_index ASC, id ASC`,
       [quizId]
     );
 
     // Fetch previous results for this child
     const prevRes = await query(
-      `SELECT * FROM quiz_results WHERE quiz_id = $1 AND student_id = $2 ORDER BY submitted_at DESC LIMIT 1`,
+      `SELECT id, score, total_points, percentage, is_passed, submitted_at
+       FROM quiz_results WHERE quiz_id = $1 AND student_id = $2
+       ORDER BY submitted_at DESC, id DESC LIMIT 1`,
       [quizId, child.id]
     );
 
     // Completed attempts count
     const countRes = await query(
       `SELECT COUNT(*)::int as cnt FROM student_quiz_attempts 
-       WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted')`,
+       WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted', 'expired')`,
       [child.id, quizId]
     );
 
@@ -995,160 +994,171 @@ async function getQuiz(req, res, next) {
 
 // POST /api/child/quizzes/:quizId/submit
 async function submitQuiz(req, res, next) {
+  const { quizId } = req.params;
+  const { answers, attempt_id: attemptId } = req.body || {};
+  let child;
   try {
-    const { quizId } = req.params;
-    const { answers } = req.body; // { [questionId]: answer }
-    const child = await resolveChild(req);
-    if (!child) return res.status(404).json({ error: 'Child profile not found' });
+    child = await resolveChild(req);
+  } catch (err) {
+    return next(err);
+  }
+  if (!child) return res.status(404).json({ error: 'Child profile not found' });
+  if (!/^\d+$/.test(String(attemptId || ''))) {
+    return res.status(400).json({ error: 'Start this quiz before submitting your answers.' });
+  }
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+    return res.status(400).json({ error: 'Quiz answers must be sent as a question answer list.' });
+  }
 
-    // Validate quiz and fetch questions with correct answers
-    const questionsRes = await query(
-      `SELECT qq.*, q.lesson_id, c.id as course_id, c.grade_level_id, q.show_result_immediately, q.passing_score
+  const access = await getResourceAccess(child.id, 'quiz', quizId);
+  if (!access.exists) return res.status(404).json({ error: 'Quiz not found' });
+  if (access.isLocked) {
+    return res.status(403).json({ error: 'This quiz is locked. Complete the previous required step first.', code: 'RESOURCE_LOCKED' });
+  }
+
+  const client = await pool.connect();
+  let lessonForProgress = null;
+  try {
+    await client.query('BEGIN');
+    const attemptResult = await client.query(
+      `SELECT sqa.id, sqa.student_id, sqa.quiz_id, sqa.attempt_number, sqa.status,
+              sqa.started_at, q.time_limit_seconds, q.attempt_limit,
+              q.show_result_immediately, q.passing_score,
+              q.lesson_id, c.id AS course_id, c.grade_level_id
+       FROM student_quiz_attempts sqa
+       JOIN quizzes q ON q.id = sqa.quiz_id
+       JOIN lessons l ON l.id = q.lesson_id
+       JOIN courses c ON c.id = l.course_id
+       WHERE sqa.id = $1 AND sqa.quiz_id = $2 AND sqa.student_id = $3
+       FOR UPDATE OF sqa`,
+      [attemptId, quizId, child.id]
+    );
+    const attempt = attemptResult.rows[0];
+    if (!attempt) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'This quiz attempt could not be found. Start the quiz again.' });
+    }
+    if (String(attempt.grade_level_id) !== String(child.grade_level_id)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'Access denied' });
+    }
+
+    if (attempt.status !== 'in_progress') {
+      const savedResult = await client.query('SELECT * FROM quiz_results WHERE attempt_id = $1', [attempt.id]);
+      await client.query('COMMIT');
+      if (!savedResult.rows[0]) return res.status(409).json({ error: 'This quiz attempt is already closed.' });
+      const result = savedResult.rows[0];
+      return res.json({
+        success: true, result, score: Number(result.score), total_points: Number(result.total_points),
+        percentage: Number(result.percentage), passed: result.is_passed, attempt_number: attempt.attempt_number,
+        show_result_immediately: attempt.show_result_immediately !== false, review: null,
+        message: 'Your quiz result has already been saved.',
+      });
+    }
+
+    const timeLimit = Number(attempt.time_limit_seconds || 0);
+    const elapsedMs = Date.now() - new Date(attempt.started_at).getTime();
+    if (timeLimit > 0 && elapsedMs > (timeLimit + 5) * 1000) {
+      await client.query("UPDATE student_quiz_attempts SET status = 'expired', submitted_at = now() WHERE id = $1", [attempt.id]);
+      await client.query('COMMIT');
+      return res.status(410).json({ error: 'Time is up for this quiz. Your attempt has been closed.', code: 'QUIZ_ATTEMPT_EXPIRED' });
+    }
+    const attemptLimit = Number(attempt.attempt_limit || 0);
+    if (attemptLimit > 0 && Number(attempt.attempt_number) > attemptLimit) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'You have reached the maximum number of attempts for this quiz.' });
+    }
+
+    const questionsRes = await client.query(
+      `SELECT qq.*, q.show_result_immediately, q.passing_score,
+              q.lesson_id, c.id AS course_id
        FROM quiz_questions qq
        JOIN quizzes q ON q.id = qq.quiz_id
        JOIN lessons l ON l.id = q.lesson_id
        JOIN courses c ON c.id = l.course_id
-       WHERE qq.quiz_id = $1
+       WHERE qq.quiz_id = $1 AND qq.is_active = TRUE
        ORDER BY qq.order_index ASC, qq.id ASC`,
       [quizId]
     );
-
     if (questionsRes.rows.length === 0) {
-      return res.status(404).json({ error: 'Quiz not found or has no questions' });
-    }
-
-    const first = questionsRes.rows[0];
-    if (first.grade_level_id !== child.grade_level_id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    const quizAccess = await getResourceAccess(child.id, 'quiz', quizId);
-    if (quizAccess.isLocked) {
-      return res.status(403).json({
-        error: 'This quiz is locked. Complete the previous required step first.',
-        code: 'RESOURCE_LOCKED',
-      });
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This quiz has no active questions. Ask your instructor to finish setting it up.' });
     }
 
     let score = 0;
     let totalPoints = 0;
     const questionReview = [];
-
-    questionsRes.rows.forEach(q => {
-      const qPoints = Number(q.points) || 1;
+    for (const question of questionsRes.rows) {
+      const qPoints = Number(question.points) || 1;
       totalPoints += qPoints;
-      const given = answers ? answers[q.id] : undefined;
+      const given = answers[question.id] ?? answers[String(question.id)];
       let isCorrect = false;
       let questionScore = 0;
-      if (q.question_type === 'matching') {
-        const ms = matchingScore(q, given);
-        questionScore = ms.fraction * qPoints;
-        isCorrect = ms.correct === ms.total && ms.total > 0;
+      if (question.question_type === 'matching') {
+        const match = matchingScore(question, given);
+        questionScore = match.fraction * qPoints;
+        isCorrect = match.correct === match.total && match.total > 0;
       } else {
-        isCorrect = gradeAnswer(q, given);
+        isCorrect = gradeAnswer(question, given);
         if (isCorrect) questionScore = qPoints;
       }
-
-      if (isCorrect || questionScore > 0) score += questionScore;
-
+      score += questionScore;
       questionReview.push({
-        id: q.id,
-        question_text: q.question_text,
-        question_type: q.question_type,
-        options: q.options,
-        student_answer: q.question_type === 'matching' ? formatMatchingAnswer(q, given) : given,
-        correct_answer: first.show_result_immediately !== false ? correctAnswerText(q) : null,
+        id: question.id,
+        question_text: question.question_text,
+        question_type: question.question_type,
+        options: question.options,
+        student_answer: question.question_type === 'matching' ? formatMatchingAnswer(question, given) : given ?? null,
+        correct_answer: attempt.show_result_immediately === true ? correctAnswerText(question) : null,
         is_correct: isCorrect,
         points: qPoints,
-        explanation: first.show_result_immediately !== false ? q.explanation : null,
+        explanation: attempt.show_result_immediately === true ? question.explanation : null,
       });
-    });
-
-    const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 100) : 0;
-    const passThreshold = first.passing_score ? Number(first.passing_score) : 60;
-    const isPassed = percentage >= passThreshold;
-
-    // Store in quiz_results
-    const resultRes = await query(
-      `INSERT INTO quiz_results (quiz_id, student_id, score, total_points, answers, percentage, is_passed, passing_score, submitted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
-       RETURNING *`,
-      [quizId, child.id, score, totalPoints, JSON.stringify(answers || {}), percentage, isPassed, first.passing_score ? Number(first.passing_score) : null]
-    );
-
-    // Update active in_progress attempt or insert new attempt if none found
-    const activeAttempt = await query(
-      `SELECT id, attempt_number FROM student_quiz_attempts
-       WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
-       ORDER BY started_at DESC LIMIT 1`,
-      [child.id, quizId]
-    );
-
-    let attemptNumber = 1;
-    if (activeAttempt.rows.length > 0) {
-      attemptNumber = activeAttempt.rows[0].attempt_number;
-      await query(
-        `UPDATE student_quiz_attempts
-         SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,
-             submitted_at = now(), completed_at = now()
-         WHERE id = $6`,
-        [
-          isPassed ? 'completed' : 'failed',
-          score,
-          totalPoints,
-          percentage,
-          isPassed,
-          activeAttempt.rows[0].id
-        ]
-      );
-    } else {
-      const prevAttempts = await query(
-        `SELECT COALESCE(MAX(attempt_number), 0) + 1 as next_attempt
-         FROM student_quiz_attempts WHERE student_id = $1 AND quiz_id = $2`,
-        [child.id, quizId]
-      );
-      attemptNumber = prevAttempts.rows[0]?.next_attempt || 1;
-      await query(
-        `INSERT INTO student_quiz_attempts (
-          student_id, quiz_id, attempt_number, status, score, total_points,
-          percentage, passed, started_at, submitted_at, completed_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), now())`,
-        [
-          child.id,
-          quizId,
-          attemptNumber,
-          isPassed ? 'completed' : 'failed',
-          score,
-          totalPoints,
-          percentage,
-          isPassed,
-        ]
-      );
     }
 
-    // Update lesson progress
-    await updateLessonProgress(child.id, first.course_id, first.lesson_id);
+    const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 100) : 0;
+    const passThreshold = Number(attempt.passing_score || 60);
+    const isPassed = percentage >= passThreshold;
+    const resultRes = await client.query(
+      `INSERT INTO quiz_results (
+         quiz_id, student_id, score, total_points, answers, percentage,
+         is_passed, passing_score, attempt_number, attempt_id, submitted_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+       RETURNING *`,
+      [quizId, child.id, score, totalPoints, JSON.stringify(answers), percentage,
+        isPassed, passThreshold, attempt.attempt_number, attempt.id]
+    );
+    await client.query(
+      `UPDATE student_quiz_attempts
+       SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,
+           submitted_at = now(), completed_at = now()
+       WHERE id = $6 AND status = 'in_progress'`,
+      [isPassed ? 'completed' : 'failed', score, totalPoints, percentage, isPassed, attempt.id]
+    );
+    lessonForProgress = { lessonId: attempt.lesson_id, courseId: attempt.course_id };
+    await client.query('COMMIT');
 
-    const message = percentage >= 80 ? '🎉 በጣም ጎበዝ! ድንቅ ውጤት አምጥተሃል/ሻል!' :
-                    percentage >= 60 ? '⭐ ጥሩ ሰርተሃል/ሻል! ፈተናውን አልፈሃል/ሻል!' : '💪 በርታ/ቺ! ደግመህ/ሽ በመሞከር የተሻለ ውጤት ማምጣት ትችላለህ/ያለሽ!';
-
-    res.json({
+    await updateLessonProgress(child.id, lessonForProgress.courseId, lessonForProgress.lessonId);
+    const visibleResult = attempt.show_result_immediately === true;
+    return res.json({
       success: true,
       result: resultRes.rows[0],
       score,
       total_points: totalPoints,
       percentage,
       passed: isPassed,
-      message,
-      attempt_number: attemptNumber,
-      show_result_immediately: first.show_result_immediately !== false,
-      review: first.show_result_immediately !== false ? questionReview : null,
+      message: percentage >= 80 ? 'Excellent work! Keep learning!' : percentage >= passThreshold ? 'Great work! You passed!' : 'Good effort! Keep practicing!',
+      attempt_number: attempt.attempt_number,
+      show_result_immediately: visibleResult,
+      review: visibleResult ? questionReview : null,
     });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     next(err);
+  } finally {
+    client.release();
   }
 }
-
 /**
  * Helper: Merge overlapping/consecutive watched intervals to calculate true unique watched seconds
  */
@@ -1494,72 +1504,88 @@ async function startQuiz(req, res, next) {
     const child = await resolveChild(req);
     if (!child) return res.status(404).json({ error: 'Child profile not found' });
 
-    const startAccess = await getResourceAccess(child.id, 'quiz', quizId);
-    if (startAccess.isLocked) {
-      return res.status(403).json({
-        error: 'This quiz is locked. Complete the previous required step first.',
-        code: 'RESOURCE_LOCKED',
-      });
+    const access = await getResourceAccess(child.id, 'quiz', quizId);
+    if (!access.exists) return res.status(404).json({ error: 'Quiz not found' });
+    if (access.isLocked) {
+      return res.status(403).json({ error: 'This quiz is locked. Complete the previous required step first.', code: 'RESOURCE_LOCKED' });
     }
 
-    // Check if there is already an active 'in_progress' attempt
-    const existingAttempt = await query(
-      `SELECT id, attempt_number, status, started_at 
-       FROM student_quiz_attempts 
-       WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
-       ORDER BY started_at DESC LIMIT 1`,
-      [child.id, quizId]
-    );
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))', [child.id, quizId]);
+      const quizResult = await client.query(
+        `SELECT q.id, q.attempt_limit, q.time_limit_seconds, c.grade_level_id
+         FROM quizzes q JOIN lessons l ON l.id = q.lesson_id JOIN courses c ON c.id = l.course_id
+         WHERE q.id = $1 AND q.status = 'active'
+         FOR UPDATE OF q`,
+        [quizId]
+      );
+      const quiz = quizResult.rows[0];
+      if (!quiz || String(quiz.grade_level_id) !== String(child.grade_level_id)) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Quiz not found' });
+      }
 
-    if (existingAttempt.rows.length > 0) {
-      return res.json({ 
-        success: true, 
-        status: 'in_progress', 
-        attempt_id: existingAttempt.rows[0].id,
-        attempt_number: existingAttempt.rows[0].attempt_number 
-      });
+      await client.query(
+        `UPDATE student_quiz_attempts
+         SET status = 'expired', submitted_at = COALESCE(submitted_at, now())
+         WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
+           AND $3::int > 0
+           AND started_at + ($3::text || ' seconds')::interval < now()`,
+        [child.id, quizId, Number(quiz.time_limit_seconds || 0)]
+      );
+      const existing = await client.query(
+        `SELECT id, attempt_number, status, started_at
+         FROM student_quiz_attempts
+         WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
+         ORDER BY started_at DESC LIMIT 1 FOR UPDATE`,
+        [child.id, quizId]
+      );
+      if (existing.rows[0]) {
+        const attempt = existing.rows[0];
+        const expiresAt = quiz.time_limit_seconds
+          ? new Date(new Date(attempt.started_at).getTime() + Number(quiz.time_limit_seconds) * 1000).toISOString()
+          : null;
+        await client.query('COMMIT');
+        return res.json({ success: true, status: 'in_progress', attempt_id: attempt.id, attempt_number: attempt.attempt_number, started_at: attempt.started_at, expires_at: expiresAt });
+      }
+
+      const count = await client.query(
+        `SELECT COUNT(*)::int AS attempts, COALESCE(MAX(attempt_number), 0)::int AS last_attempt
+         FROM student_quiz_attempts
+         WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted', 'expired')`,
+        [child.id, quizId]
+      );
+      const attempts = count.rows[0].attempts;
+      const limit = Number(quiz.attempt_limit || 0);
+      if (limit > 0 && attempts >= limit) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: `You have reached the maximum attempt limit (${limit}) for this quiz.` });
+      }
+      const attemptNumber = Number(count.rows[0].last_attempt) + 1;
+      const created = await client.query(
+        `INSERT INTO student_quiz_attempts (student_id, quiz_id, attempt_number, status, passed, started_at)
+         VALUES ($1, $2, $3, 'in_progress', FALSE, now())
+         RETURNING id, attempt_number, status, started_at`,
+        [child.id, quizId, attemptNumber]
+      );
+      const attempt = created.rows[0];
+      const expiresAt = quiz.time_limit_seconds
+        ? new Date(new Date(attempt.started_at).getTime() + Number(quiz.time_limit_seconds) * 1000).toISOString()
+        : null;
+      await client.query('COMMIT');
+      return res.json({ success: true, status: 'in_progress', attempt_id: attempt.id, attempt_number: attempt.attempt_number, started_at: attempt.started_at, expires_at: expiresAt });
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
     }
-
-    // Check attempt limit if specified on quiz
-    const quizCheck = await query(
-      `SELECT attempt_limit FROM quizzes WHERE id = $1`,
-      [quizId]
-    );
-    const attemptLimit = quizCheck.rows[0]?.attempt_limit;
-
-    const countRes = await query(
-      `SELECT COUNT(*)::int as cnt FROM student_quiz_attempts 
-       WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted')`,
-      [child.id, quizId]
-    );
-    const completedAttempts = countRes.rows[0]?.cnt || 0;
-
-    if (attemptLimit && completedAttempts >= attemptLimit) {
-      return res.status(403).json({ 
-        error: `You have reached the maximum attempt limit (${attemptLimit}) for this quiz.` 
-      });
-    }
-
-    const nextAttempt = completedAttempts + 1;
-
-    const newAttempt = await query(
-      `INSERT INTO student_quiz_attempts (student_id, quiz_id, attempt_number, status, passed, started_at)
-       VALUES ($1, $2, $3, 'in_progress', FALSE, now())
-       RETURNING id, attempt_number, status`,
-      [child.id, quizId, nextAttempt]
-    );
-
-    res.json({ 
-      success: true, 
-      status: 'in_progress',
-      attempt_id: newAttempt.rows[0].id,
-      attempt_number: newAttempt.rows[0].attempt_number
-    });
   } catch (err) {
     next(err);
   }
 }
-
 // GET /api/child/lessons/:lessonId/progress
 async function getLessonProgress(req, res, next) {
   try {
@@ -1604,7 +1630,10 @@ async function getLessonProgress(req, res, next) {
                 (asub.status = 'graded' OR sap.status = 'completed') as is_completed,
                 asub.score, asub.feedback
          FROM activities a
-         LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $2
+         LEFT JOIN LATERAL (
+           SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $2
+           ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+         ) asub ON TRUE
          LEFT JOIN student_activity_progress sap ON sap.activity_id = a.id AND sap.student_id = $2
          WHERE a.lesson_id = $1 AND a.status = 'active'`,
         [lessonId, child.id]
@@ -1691,7 +1720,10 @@ async function updateLessonProgress(studentId, courseId, lessonId) {
       ),
       query(
         `SELECT DISTINCT a.id FROM activities a
-         LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $1
+         LEFT JOIN LATERAL (
+           SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $1
+           ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+         ) asub ON TRUE
          LEFT JOIN student_activity_progress sap ON sap.activity_id = a.id AND sap.student_id = $1
          WHERE a.lesson_id = $2 AND (asub.status = 'graded' OR sap.status = 'completed')`,
         [studentId, lessonId]
@@ -2042,7 +2074,10 @@ async function listAllActivities(req, res, next) {
        FROM activities a
        JOIN lessons l ON l.id = a.lesson_id
        JOIN courses c ON c.id = l.course_id
-       LEFT JOIN activity_submissions asub ON asub.activity_id = a.id AND asub.student_id = $1
+       LEFT JOIN LATERAL (
+         SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $1
+         ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+       ) asub ON TRUE
        WHERE c.grade_level_id = $2 AND c.status = 'published' AND a.status IN ('active', 'published')
        ORDER BY c.created_at DESC, l.order_index ASC, a.display_order ASC, a.created_at ASC`,
       [child.id, child.grade_level_id]
@@ -2064,8 +2099,8 @@ async function listAllQuizzes(req, res, next) {
     const result = await query(
       `SELECT DISTINCT ON (q.id) q.*, l.id as lesson_id, l.title as lesson_title,
               c.id as course_id, c.title as course_title,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted')) as attempt_count,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted')) as attempts,
+              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted', 'expired')) as attempt_count,
+              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted', 'expired')) as attempts,
               (SELECT MAX(qr.score) FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1) as best_score,
               (SELECT total_points FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1 ORDER BY score DESC LIMIT 1) as best_total_points,
               (SELECT qr.score >= (qr.total_points * 0.6) FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1 ORDER BY qr.submitted_at DESC LIMIT 1) as is_passed

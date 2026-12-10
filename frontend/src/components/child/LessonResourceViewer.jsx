@@ -378,15 +378,9 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
 function MaterialResourceViewer({ resourceId, onCompleted }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [viewPct, setViewPct] = useState(0);
   const [completed, setCompleted] = useState(false);
   const [readPages, setReadPages] = useState([]);
-  const [totalPages, setTotalPages] = useState(0);
-  const [textReadSeconds, setTextReadSeconds] = useState(0);
-  const [requiredTextSeconds, setRequiredTextSeconds] = useState(0);
-  const [totalReadingSeconds, setTotalReadingSeconds] = useState(0);
   const [readerError, setReaderError] = useState('');
-  const [textAtBottom, setTextAtBottom] = useState(false);
   const readerRef = useRef(null);
   const bottomRef = useRef(false);
   const completedRef = useRef(false);
@@ -404,14 +398,9 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
       const res = await axiosClient.get(`/child/learning/resources/material/${resourceId}`);
       setData(res.data);
       const p = res.data.progress || {};
-      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
       setCompleted(!!p.completed);
       completedRef.current = !!p.completed;
       setReadPages(p.read_pages || []);
-      setTotalPages(Number(p.total_pages || 0));
-      setTextReadSeconds(Number(p.read_seconds || 0));
-      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
-      setTotalReadingSeconds(Number(p.total_reading_seconds || 0));
     } catch (err) {
       setReaderError(err.response?.data?.error || 'This learning material could not be loaded.');
     } finally {
@@ -423,12 +412,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     try {
       const { data: res } = await axiosClient.post(`/child/learning/progress/material/${resourceId}`, payload);
       const p = res.progress || {};
-      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
       setReadPages(p.read_pages || []);
-      setTotalPages(Number(p.total_pages || 0));
-      setTextReadSeconds(Number(p.read_seconds || 0));
-      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
-      setTotalReadingSeconds(Number(p.total_reading_seconds || 0));
       setCompleted(!!p.completed);
       if (p.completed && !completedRef.current) {
         completedRef.current = true;
@@ -436,12 +420,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
       }
       setReaderError('');
     } catch (err) {
-      const serverMessage = err.response?.data?.error || '';
-      if (/viewPct is not defined/i.test(serverMessage)) {
-        setReaderError('We could not save your reading progress just now. Please try again in a moment.');
-      } else {
-        setReaderError('We could not save your reading progress just now. Check your connection and try again.');
-      }
+      setReaderError('We could not save this step just now. Please check your connection and try again.');
     }
   }, [resourceId]);
 
@@ -456,27 +435,19 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     page_word_count: pageWordCount,
     total_reading_seconds: requiredTotalSeconds,
   }), [report]);
-  const reconcilePdfProgress = useCallback((pageCount, requirements, requiredTotalSeconds) => {
+  const reconcilePdfProgress = useCallback((pageCount, requirements) => {
     const savedSegments = data?.progress?.reading_segments || [];
     const secondsByPage = new Map(savedSegments
       .filter((segment) => segment.segment_key.startsWith('pdf:'))
       .map((segment) => [Number(segment.segment_key.slice(4)), Number(segment.active_seconds || 0)]));
     const completedPages = [];
-    let trackedSeconds = 0;
     for (let page = 1; page <= pageCount; page += 1) {
-      const requirement = requirements[page] || { requiredSeconds: 15 };
       const activeSeconds = secondsByPage.get(page) || 0;
-      trackedSeconds += Math.min(activeSeconds, requirement.requiredSeconds);
-      if (activeSeconds >= requirement.requiredSeconds) completedPages.push(page);
+      const requiredSeconds = requirements[page]?.requiredSeconds || 15;
+      if (activeSeconds >= requiredSeconds) completedPages.push(page);
     }
     const allPagesComplete = completedPages.length === pageCount;
     setReadPages(completedPages);
-    setTotalPages(pageCount);
-    setTextReadSeconds(trackedSeconds);
-    setTotalReadingSeconds(requiredTotalSeconds);
-    setViewPct(allPagesComplete ? 100 : trackedSeconds > 0
-      ? Math.max(1, Math.min(99, Math.round((trackedSeconds / requiredTotalSeconds) * 100)))
-      : 0);
     setCompleted(allPagesComplete);
     completedRef.current = allPagesComplete;
   }, [data]);
@@ -507,7 +478,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     const node = readerRef.current;
     if (!node || !textContent || isPdf || node.scrollHeight > node.clientHeight + 12) return;
     bottomRef.current = true;
-    setTextAtBottom(true);
     report({ reading_key: 'text', scroll_complete: true });
   }, [data, textContent, isPdf, report]);
 
@@ -515,7 +485,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     const node = event.currentTarget;
     if (node.scrollTop + node.clientHeight >= node.scrollHeight - 12 && !bottomRef.current) {
       bottomRef.current = true;
-      setTextAtBottom(true);
       report({ reading_key: 'text', scroll_complete: true });
     }
   };
@@ -534,7 +503,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
 
   if (loading) return <div className="py-8 text-center"><div className="text-4xl animate-bounce">??</div><p>Getting your learning material...</p></div>;
 
-  const pct = Math.min(100, Math.round(viewPct));
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border-2 border-green-200 bg-gradient-to-br from-green-50 to-emerald-50 p-6">
@@ -546,7 +514,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
             resourceId={resourceId}
             title={material.title || 'PDF reading'}
             readPages={readPages}
-            totalPages={totalPages}
             onVisiblePage={reportVisiblePdfPage}
             onDocumentLoaded={reconcilePdfProgress}
             onError={pdfReadError}
@@ -580,13 +547,9 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
         {readerError && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-bold text-amber-900">{readerError}</div>}
       </section>
 
-      <section className="rounded-2xl border-2 border-gray-200 bg-white p-6">
-        <div className="mb-3 flex items-center justify-between"><h4 className="text-lg font-black text-gray-800">Reading progress</h4><span className="text-2xl font-black text-green-600">{pct}%</span></div>
-        <div className="mb-3 h-4 w-full overflow-hidden rounded-full bg-gray-200"><div className="h-full bg-gradient-to-r from-green-500 to-emerald-600 transition-all duration-500" style={{ width: `${pct}%` }} /></div>
-        {completed ? <div className="rounded-xl border-2 border-green-300 bg-green-50 p-4 text-center"><p className="text-lg font-black text-green-700">Excellent! You finished this material.</p></div> : <div className="rounded-xl border-2 border-green-200 bg-green-50 p-4 text-center text-sm font-bold text-green-800">
-          {isPdf ? `Reading time: ${textReadSeconds} / ${totalReadingSeconds || '...'} seconds. ${readPages.length} / ${totalPages || '...'} pages finished.` : textContent ? `Read the text and scroll to the end. ${textReadSeconds} / ${requiredTextSeconds} seconds${textAtBottom ? ' - end reached' : ''}.` : type === 'audio' ? 'Listen to the audio in the lesson to finish.' : type === 'image' ? 'Look at the picture for a little while to finish.' : 'Read this material in the lesson to continue.'}
-        </div>}
-      </section>
+      {completed && <p role="status" className="rounded-xl border-2 border-green-300 bg-green-50 p-4 text-center text-lg font-black text-green-700">
+        Excellent! You finished this material.
+      </p>}
     </div>
   );
 }

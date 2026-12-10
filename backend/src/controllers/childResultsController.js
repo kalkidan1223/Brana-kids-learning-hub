@@ -261,6 +261,7 @@ async function getQuizResults(req, res, next) {
         q.title as quiz_title,
         q.description as quiz_description,
         q.time_limit_seconds,
+        q.show_result_immediately,
         qr.score,
         qr.total_points,
         qr.percentage,
@@ -357,13 +358,17 @@ async function getQuizResultDetail(req, res, next) {
         qq.question_text,
         qq.question_type,
         qq.options,
-        qq.correct_answer,
+        CASE WHEN q.show_result_immediately IS TRUE THEN qq.correct_answer ELSE NULL END AS correct_answer,
         qq.points,
+        CASE WHEN q.show_result_immediately IS TRUE THEN qq.explanation ELSE NULL END AS explanation,
         qq.order_index
       FROM quiz_questions qq
-      WHERE qq.quiz_id = $1
-      ORDER BY qq.order_index`,
-      [result.rows[0].quiz_id]
+      JOIN quizzes q ON q.id = qq.quiz_id
+      JOIN quiz_results qr ON qr.quiz_id = q.id AND qr.id = $1 AND qr.student_id = $2
+      WHERE qq.quiz_id = $3
+        AND (qq.is_active = TRUE OR qr.answers ? qq.id::text)
+      ORDER BY qq.order_index, qq.id`,
+      [resultId, child.id, result.rows[0].quiz_id]
     );
 
     res.json({

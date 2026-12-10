@@ -9,6 +9,7 @@ const {
   getMaterialPdf,
   updateVideoProgress,
   updateMaterialProgress,
+  completeLearningCard,
   completeActivity,
   completeQuiz,
   getAchievements,
@@ -32,6 +33,7 @@ router.get('/resources/material/:materialId/pdf', getMaterialPdf);
 
 // Progress tracking
 router.post('/progress/video/:videoId', updateVideoProgress);
+router.post('/progress/material/:materialId/complete', completeLearningCard);
 router.post('/progress/material/:materialId', updateMaterialProgress);
 router.post('/progress/activity/:activityId/complete', completeActivity);
 router.post('/progress/quiz/:quizId/complete', completeQuiz);
