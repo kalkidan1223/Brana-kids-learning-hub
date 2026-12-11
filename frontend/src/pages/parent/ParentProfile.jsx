@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import axiosClient from '../../api/axiosClient';
+import { resolveFileUrl } from '../../utils/fileUrl';
 import {
   MdPerson,
   MdEmail,
@@ -43,8 +44,46 @@ export default function ParentProfile() {
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordError, setPasswordError] = useState('');
 
+  // Child portal parent PIN
+  const [parentPinSet, setParentPinSet] = useState(false);
+  const [parentPinStatusLoading, setParentPinStatusLoading] = useState(true);
+  const [parentPin, setParentPin] = useState('');
+  const [currentParentPin, setCurrentParentPin] = useState('');
+  const [confirmParentPin, setConfirmParentPin] = useState('');
+  const [showCurrentParentPin, setShowCurrentParentPin] = useState(false);
+  const [showParentPin, setShowParentPin] = useState(false);
+  const [showConfirmParentPin, setShowConfirmParentPin] = useState(false);
+  const [savingParentPin, setSavingParentPin] = useState(false);
+  const [parentPinMessage, setParentPinMessage] = useState('');
+  const [parentPinError, setParentPinError] = useState('');
+
   useEffect(() => {
     fetchProfile();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    axiosClient.get('/parent/parent-pin')
+      .then(({ data }) => {
+        if (active) setParentPinSet(data.is_set);
+      })
+      .catch(err => {
+        if (active) setParentPinError(err.response?.data?.error || 'Failed to load parent PIN status.');
+      })
+      .finally(() => {
+        if (active) setParentPinStatusLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleProfileImageUpdate = (event) => {
+      setProfile(current => current ? { ...current, profile_image_url: event.detail || '' } : current);
+    };
+    window.addEventListener('account-profile-image-updated', handleProfileImageUpdate);
+    return () => window.removeEventListener('account-profile-image-updated', handleProfileImageUpdate);
   }, []);
 
   async function fetchProfile() {
@@ -128,6 +167,33 @@ export default function ParentProfile() {
     }
   };
 
+  const handleSaveParentPin = async (e) => {
+    e.preventDefault();
+    setParentPinError('');
+    setParentPinMessage('');
+    if (parentPin !== confirmParentPin) {
+      setParentPinError('Parent PINs do not match.');
+      return;
+    }
+
+    try {
+      setSavingParentPin(true);
+      await axiosClient.put('/parent/parent-pin', {
+        pin: parentPin,
+        current_pin: currentParentPin || undefined,
+      });
+      setParentPinSet(true);
+      setParentPin('');
+      setCurrentParentPin('');
+      setConfirmParentPin('');
+      setParentPinMessage('Parent PIN saved successfully.');
+    } catch (err) {
+      setParentPinError(err.response?.data?.error || 'Failed to save parent PIN.');
+    } finally {
+      setSavingParentPin(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-3">
@@ -153,8 +219,12 @@ export default function ParentProfile() {
       {/* Profile Overview Card */}
       <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-black text-2xl flex items-center justify-center shadow-md">
-            {profile?.full_name?.charAt(0) || 'P'}
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-black text-2xl flex items-center justify-center shadow-md overflow-hidden">
+            {profile?.profile_image_url ? (
+              <img src={resolveFileUrl(profile.profile_image_url)} alt="" className="w-full h-full object-cover" />
+            ) : (
+              profile?.full_name?.charAt(0) || 'P'
+            )}
           </div>
           <div>
             <h2 className="text-xl font-black text-slate-900">{profile?.full_name}</h2>
@@ -338,6 +408,117 @@ export default function ParentProfile() {
       {/* ── TAB 2: SECURITY & PASSWORD ── */}
       {activeTab === 'security' && (
         <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-sm space-y-6">
+          <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 space-y-4">
+            <div className="border-b border-amber-200 pb-3">
+              <h3 className="text-lg font-black text-slate-900">Child Portal Parent PIN</h3>
+              <p className="mt-1 text-xs text-slate-600">
+                Require your six-digit PIN before your child can log out or open account settings.
+              </p>
+            </div>
+
+            {parentPinMessage && (
+              <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">
+                {parentPinMessage}
+              </div>
+            )}
+            {parentPinError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">
+                {parentPinError}
+              </div>
+            )}
+
+            {parentPinStatusLoading ? (
+              <p className="text-sm text-slate-600">Checking parent PIN status…</p>
+            ) : (
+              <form onSubmit={handleSaveParentPin} className="max-w-md space-y-3">
+                {parentPinSet && (
+                  <div className="relative">
+                    <input
+                      type={showCurrentParentPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      name="current-parent-pin"
+                      autoComplete="off"
+                      required
+                      aria-label="Current parent PIN"
+                      placeholder="Current 6-digit PIN"
+                      value={currentParentPin}
+                      onChange={event => setCurrentParentPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentParentPin(!showCurrentParentPin)}
+                      aria-label={showCurrentParentPin ? 'Hide current parent PIN' : 'Show current parent PIN'}
+                      title={showCurrentParentPin ? 'Hide PIN' : 'Show PIN'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 focus:outline-none"
+                    >
+                      {showCurrentParentPin ? <MdVisibilityOff className="h-4 w-4" /> : <MdVisibility className="h-4 w-4" />}
+                    </button>
+                  </div>
+                )}
+                <div className="relative">
+                  <input
+                    type={showParentPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    name="new-parent-pin"
+                    autoComplete="off"
+                    required
+                    aria-label="New parent PIN"
+                    placeholder="New 6-digit PIN"
+                    value={parentPin}
+                    onChange={event => setParentPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowParentPin(!showParentPin)}
+                    aria-label={showParentPin ? 'Hide new parent PIN' : 'Show new parent PIN'}
+                    title={showParentPin ? 'Hide PIN' : 'Show PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 focus:outline-none"
+                  >
+                    {showParentPin ? <MdVisibilityOff className="h-4 w-4" /> : <MdVisibility className="h-4 w-4" />}
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showConfirmParentPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    name="confirm-parent-pin"
+                    autoComplete="off"
+                    required
+                    aria-label="Confirm parent PIN"
+                    placeholder="Confirm new PIN"
+                    value={confirmParentPin}
+                    onChange={event => setConfirmParentPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmParentPin(!showConfirmParentPin)}
+                    aria-label={showConfirmParentPin ? 'Hide PIN confirmation' : 'Show PIN confirmation'}
+                    title={showConfirmParentPin ? 'Hide PIN' : 'Show PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 focus:outline-none"
+                  >
+                    {showConfirmParentPin ? <MdVisibilityOff className="h-4 w-4" /> : <MdVisibility className="h-4 w-4" />}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingParentPin || parentPinStatusLoading || parentPin.length !== 6 || confirmParentPin.length !== 6}
+                  className="rounded-xl bg-amber-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-sm transition hover:bg-amber-700 disabled:opacity-50"
+                >
+                  {savingParentPin ? 'Saving PIN…' : parentPinSet ? 'Change Parent PIN' : 'Set Parent PIN'}
+                </button>
+              </form>
+            )}
+          </section>
+
           <div className="border-b border-slate-100 pb-4">
             <h3 className="text-lg font-black text-slate-900">Change Password</h3>
             <p className="text-xs text-slate-500">Ensure your account remains safe with a strong, unique password</p>

@@ -16,8 +16,9 @@ async function instructorCourseIds(instructorId) {
   const r = await query(
     `SELECT DISTINCT c.id
      FROM courses c
-     JOIN instructor_assignments ia ON ia.course_id = c.id
-     WHERE ia.instructor_id = $1 AND ia.status = 'active'`,
+     LEFT JOIN instructor_assignments ia
+       ON ia.course_id = c.id AND ia.instructor_id = $1 AND ia.status = 'active'
+     WHERE c.instructor_id = $1 OR ia.id IS NOT NULL`,
     [instructorId]
   );
   return r.rows.map((x) => x.id);

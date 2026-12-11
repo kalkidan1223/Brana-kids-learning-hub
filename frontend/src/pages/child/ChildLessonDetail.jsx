@@ -17,7 +17,6 @@ export default function ChildLessonDetail() {
   const [showCelebration, setShowCelebration] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [fidelData, setFidelData] = useState(null);
-  const [experienceMode, setExperienceMode] = useState(null); // 'visual' | 'structured'
   const completionShownRef = useRef(false);
 
   useEffect(() => {
@@ -32,9 +31,9 @@ export default function ChildLessonDetail() {
     };
   }, [id]);
 
-  const fetchLessonJourney = async () => {
+  const fetchLessonJourney = async ({ showLoading = true } = {}) => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       
       // Try new learning journey API first
       try {
@@ -79,22 +78,45 @@ export default function ChildLessonDetail() {
           resource_type: 'material',
           resource_id: m.id,
           title: m.title,
+          description: m.description,
           display_order: videos.length + idx,
           is_required: true,
           status: m.is_completed ? 'completed' : 'not_started',
           progress_percentage: m.progress_percentage || 0,
-          is_locked: false
+          is_locked: false,
+          content: {
+            material_type: m.type,
+            file_url: m.file_url,
+            thumbnail_url: m.thumbnail_url,
+            text_content: m.content,
+            metadata: m.metadata,
+          },
         })),
         ...activities.map((a, idx) => ({
           id: `activity-${a.id}`,
           resource_type: 'activity',
           resource_id: a.id,
           title: a.title,
+          description: a.description || a.instructions,
           display_order: videos.length + materials.length + idx,
           is_required: true,
           status: a.is_completed ? 'completed' : 'not_started',
           progress_percentage: 0,
-          is_locked: false
+          is_locked: false,
+          content: {
+            activity_type: a.activity_type,
+            instructions: a.instructions,
+            activity_config: a.activity_config || {},
+            max_score: a.max_score,
+            auto_gradable: a.auto_gradable,
+            submission: a.submission_id ? {
+              id: a.submission_id,
+              status: a.submission_status,
+              score: a.score,
+              submission_text: a.submission_text,
+              submission_url: a.submission_url,
+            } : null,
+          },
         })),
         ...quizzes.map((q, idx) => ({
           id: `quiz-${q.id}`,
@@ -124,7 +146,11 @@ export default function ChildLessonDetail() {
           description: lesson.description,
           course_id: lesson.course_id,
           course_title: lesson.course_title,
-          order_index: lesson.order_index
+          order_index: lesson.order_index,
+          grade_level_id: lesson.grade_level_id,
+          grade_level_name: lesson.grade_level_name,
+          grade_level_code: lesson.grade_level_code,
+          lesson_builder_type: lesson.lesson_builder_type
         },
         progress: {
           status: progressPercentage === 100 ? 'completed' : completedResources > 0 ? 'in_progress' : 'not_started',
@@ -188,13 +214,22 @@ export default function ChildLessonDetail() {
   };
 
   const handleResourceCompleted = () => {
-    // Refresh lesson data to update progress
-    fetchLessonJourney();
+    // Refresh progress in the background so the lesson player stays mounted.
+    // Unmounting it here resets the active step and can send the child back to video.
+    fetchLessonJourney({ showLoading: false });
   };
 
   const handleContinueToNextLesson = () => {
     setShowCelebration(false);
     navigate(`/child/courses/${lessonData.lesson.course_id}`);
+  };
+
+  const verifyLessonCompletion = async () => {
+    const response = await axiosClient.get(`/child/learning/lessons/${id}`);
+    const verifiedProgress = response.data.progress || {};
+    const requiredTotal = Number(verifiedProgress.total_required_resources || 0);
+    const requiredCompleted = Number(verifiedProgress.required_resources_completed || 0);
+    return verifiedProgress.status === 'completed' && requiredTotal > 0 && requiredCompleted >= requiredTotal;
   };
 
   if (loading) {
@@ -265,14 +300,13 @@ export default function ChildLessonDetail() {
   const { lesson, progress, resources, current_step } = lessonData || {};
 
   // Check if this lesson belongs to a visual/basic grade (KG1 - Grade 2)
-  const isDefaultVisual =
-    lesson?.lesson_builder_type === 'visual' ||
-    ['KG1', 'KG2', 'G1', 'G2', 'KINDERGARTEN 1', 'KINDERGARTEN 2', 'GRADE 1', 'GRADE 2'].includes(
-      String(lesson?.grade_level_code || lesson?.grade_level_name || '').toUpperCase().trim()
-    ) ||
-    (lesson?.grade_level_id && Number(lesson?.grade_level_id) <= 4);
-
-  const activeMode = experienceMode || (isDefaultVisual ? 'visual' : 'structured');
+  const gradeLabel = String(lesson?.grade_level_code || lesson?.grade_level_name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const isEarlyVisualGrade = /^(kg|kinder|kindergarten)[12]$/.test(gradeLabel) ||
+    /^(g|grade)0?[12]$/.test(gradeLabel);
+  const configuredMode = String(lesson?.lesson_builder_type || '').toLowerCase();
+  const activeMode = configuredMode === 'visual' || (!configuredMode && (isEarlyVisualGrade || Number(lesson?.grade_level_id) <= 4))
+    ? 'visual'
+    : 'structured';
 
   // If in visual mode (KG1-Grade 2 basic experience), render the full-screen visual interactive journey
   if (activeMode === 'visual') {
@@ -286,29 +320,16 @@ export default function ChildLessonDetail() {
           >
             ← Back to {lesson?.course_title || 'Course'}
           </Link>
-          <div className="flex items-center gap-1.5 bg-white/90 backdrop-blur px-3 py-1 rounded-full border border-slate-200 text-xs font-semibold shadow-sm">
-            <span className="text-slate-500">Mode:</span>
-            <button
-              onClick={() => setExperienceMode('visual')}
-              className="px-2.5 py-0.5 rounded-full bg-amber-400 text-amber-950 font-black shadow-xs"
-            >
-              ⭐ Visual Storybook
-            </button>
-            <button
-              onClick={() => setExperienceMode('structured')}
-              className="px-2.5 py-0.5 rounded-full hover:bg-slate-100 text-slate-600 font-bold"
-            >
-              📑 Structured
-            </button>
-          </div>
         </div>
+
+        {fidelData?.families?.length > 0 && <Link to={`/child/lessons/${id}/fidel`} className="mx-auto flex max-w-6xl items-center gap-4 rounded-3xl border-2 border-amber-200 bg-gradient-to-r from-amber-50 to-orange-100 p-4 shadow-sm"><span className="text-4xl font-black text-amber-700" aria-hidden="true">{fidelData.families[0].symbol}</span><span className="min-w-0 flex-1"><span className="block font-black text-amber-950">Fidel sound and letter cards</span><span className="block text-sm text-amber-800">Explore {fidelData.families.length} instructor-linked Fidel {fidelData.families.length === 1 ? 'family' : 'families'} and their sounds.</span></span><span className="rounded-xl bg-amber-500 px-4 py-2 font-black text-amber-950">Open →</span></Link>}
 
         <BasicChildLessonExperience
           lesson={lesson}
           resources={resources || []}
           progress={progress}
           onResourceCompleted={handleResourceCompleted}
-          onFinishLesson={handleContinueToNextLesson}
+          onFinishLesson={verifyLessonCompletion}
         />
 
         <AskTeacherModal
@@ -380,22 +401,6 @@ export default function ChildLessonDetail() {
             </div>
           )}
 
-          {/* Progress Bar - More Colorful */}
-          <div className="bg-white/30 backdrop-blur-md rounded-2xl p-5 border-2 border-white/30 shadow-lg">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-base font-bold">Your Progress</span>
-              <span className="text-2xl sm:text-3xl font-black drop-shadow-md">{progress?.progress_percentage || 0}%</span>
-            </div>
-            <div className="w-full bg-white/30 h-5 rounded-full overflow-hidden border-2 border-white/30">
-              <div
-                className="bg-gradient-to-r from-yellow-400 to-orange-400 h-full rounded-full transition-all duration-700 shadow-inner"
-                style={{ width: `${progress?.progress_percentage || 0}%` }}
-              />
-            </div>
-            <div className="text-sm sm:text-base font-bold mt-3">
-              {progress?.required_resources_completed || 0} of {progress?.total_required_resources || 0} steps completed
-            </div>
-          </div>
         </div>
       </div>
 
@@ -514,11 +519,17 @@ export default function ChildLessonDetail() {
 // ============================================
 function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted }) {
   const [expanded, setExpanded] = useState(isCurrent);
+  const stepRef = useRef(null);
+  const wasCurrentRef = useRef(false);
 
   useEffect(() => {
     if (isCurrent) {
       setExpanded(true);
+      if (!wasCurrentRef.current) {
+        window.setTimeout(() => stepRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+      }
     }
+    wasCurrentRef.current = isCurrent;
   }, [isCurrent]);
 
   const isCompleted = resource.status === 'completed';
@@ -568,7 +579,7 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
   };
 
   return (
-    <div className="relative">
+    <div ref={stepRef} className="relative">
       {/* Connecting Line - More Colorful */}
       {!isLast && (
         <div className={`absolute left-10 top-24 w-2 h-full ${
@@ -641,11 +652,6 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
                     <span className="text-lg">✓</span> COMPLETE
                   </span>
                 )}
-                {isInProgress && resource.progress_percentage > 0 && (
-                  <span className="bg-gradient-to-r from-purple-500 to-pink-500 text-white text-sm font-black px-5 py-2.5 rounded-full whitespace-nowrap shadow-lg border-2 border-purple-300 animate-pulse">
-                    {resource.progress_percentage}% DONE
-                  </span>
-                )}
                 {isLocked && (
                   <span className="bg-gray-300 text-gray-600 text-sm font-black px-5 py-2.5 rounded-full flex items-center gap-2 whitespace-nowrap border-2 border-gray-400">
                     <span className="text-lg">🔒</span> LOCKED
@@ -653,15 +659,6 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
                 )}
               </div>
 
-              {/* Progress Bar for in-progress resources - More Colorful */}
-              {isInProgress && resource.progress_percentage > 0 && (
-                <div className="w-full bg-purple-100 h-4 rounded-full overflow-hidden mt-4 border-2 border-purple-200">
-                  <div
-                    className="bg-gradient-to-r from-purple-500 to-pink-500 h-full rounded-full transition-all duration-500 shadow-inner"
-                    style={{ width: `${resource.progress_percentage}%` }}
-                  />
-                </div>
-              )}
             </div>
           </div>
 

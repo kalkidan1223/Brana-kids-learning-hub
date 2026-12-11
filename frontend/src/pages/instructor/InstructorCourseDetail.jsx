@@ -192,22 +192,24 @@ export default function InstructorCourseDetail() {
             {lessons.map((lesson, index) => (
               <li
                 key={lesson.id}
-                className={`rounded-2xl bg-white p-4 shadow-sm border ${
+                className={`relative rounded-2xl bg-white p-4 shadow-sm border ${
                   lesson.status === 'inactive' ? 'border-slate-200 opacity-70' : 'border-slate-200'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <Link
+                  to={`/instructor/courses/${id}/lessons/${lesson.id}`}
+                  aria-label={`View lesson ${lesson.title || `Lesson ${lesson.order_index + 1}`}`}
+                  className="absolute inset-0 z-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+                />
+                <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-sm font-bold text-indigo-600">
                       {lesson.order_index + 1}
                     </span>
                     <div className="min-w-0">
-                      <Link
-                        to={`/instructor/courses/${id}/lessons/${lesson.id}`}
-                        className="font-semibold text-slate-800 hover:text-indigo-600 hover:underline"
-                      >
+                      <span className="font-semibold text-slate-800">
                         {lesson.title || `Lesson ${lesson.order_index + 1}`}
-                      </Link>
+                      </span>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
                         <span className={`rounded-full px-2 py-0.5 font-medium ${LESSON_STATUS_STYLES[lesson.status] || LESSON_STATUS_STYLES.active}`}>
                           {lesson.status}
@@ -223,11 +225,11 @@ export default function InstructorCourseDetail() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1">
+                  <div className="relative z-10 flex items-center gap-1 pointer-events-none">
                     <button
                       onClick={() => moveLesson(index, -1)}
                       disabled={index === 0 || busy}
-                      className="rounded-lg px-2 py-1 text-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                      className="pointer-events-auto rounded-lg px-2 py-1 text-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
                       aria-label="Move lesson up"
                       title="Move up"
                     >
@@ -236,7 +238,7 @@ export default function InstructorCourseDetail() {
                     <button
                       onClick={() => moveLesson(index, 1)}
                       disabled={index === lessons.length - 1 || busy}
-                      className="rounded-lg px-2 py-1 text-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                      className="pointer-events-auto rounded-lg px-2 py-1 text-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30"
                       aria-label="Move lesson down"
                       title="Move down"
                     >
@@ -244,14 +246,14 @@ export default function InstructorCourseDetail() {
                     </button>
                     <Link
                       to={`/instructor/courses/${id}/lessons/${lesson.id}`}
-                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
+                      className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
                       title="View lesson"
                     >
                       <MdVisibility /> View
                     </Link>
                     <Link
                       to={`/instructor/lessons/${lesson.id}/edit`}
-                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
+                      className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
                       title="Edit lesson"
                     >
                       <MdEdit /> Edit
@@ -260,7 +262,7 @@ export default function InstructorCourseDetail() {
                       <button
                         onClick={() => changeStatus(lesson.id, 'active')}
                         disabled={busy}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-emerald-600 hover:bg-emerald-50 disabled:opacity-50"
+                        className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-emerald-600 hover:bg-emerald-50 disabled:opacity-50"
                         title="Activate lesson"
                       >
                         <MdPlayArrow /> Activate
@@ -269,7 +271,7 @@ export default function InstructorCourseDetail() {
                       <button
                         onClick={() => changeStatus(lesson.id, 'inactive')}
                         disabled={busy}
-                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                        className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-slate-500 hover:bg-slate-100 disabled:opacity-50"
                         title="Deactivate lesson"
                       >
                         <MdPause /> Deactivate
@@ -278,7 +280,7 @@ export default function InstructorCourseDetail() {
                     <button
                       onClick={() => setDeleteTarget(lesson)}
                       disabled={busy}
-                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      className="pointer-events-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                       title="Delete lesson"
                     >
                       <MdDelete /> Delete

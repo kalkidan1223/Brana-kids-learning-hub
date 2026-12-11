@@ -56,6 +56,7 @@ function useGenuineWatch(resourceId, onCompleted) {
   });
   const accStartRef = useRef(null);
   const hiddenRef = useRef(typeof document !== 'undefined' ? document.hidden : false);
+  const completionNotifiedRef = useRef(false);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -76,7 +77,10 @@ function useGenuineWatch(resourceId, onCompleted) {
       });
       if (data?.progress) {
         setProgress(data.progress);
-        if (data.progress.completed && onCompleted) onCompleted();
+        if (data.progress.completed && onCompleted && !completionNotifiedRef.current) {
+          completionNotifiedRef.current = true;
+          onCompleted();
+        }
       }
     } catch (err) {
       // Locked step or offline: keep playing, just do not record.
@@ -112,6 +116,8 @@ function useGenuineWatch(resourceId, onCompleted) {
   }, [send]);
 
   const reset = useCallback(() => { accStartRef.current = null; }, []);
+
+  useEffect(() => { completionNotifiedRef.current = false; }, [resourceId]);
 
   return { progress, setProgress, tick, flush, reset };
 }
@@ -358,7 +364,7 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
         ) : (
           <div className="bg-green-50 border-2 border-green-200 rounded-xl p-4 text-center">
             <p className="text-sm font-bold text-green-700">
-              Watch the whole video to continue. It counts only while the video is really playing.
+              Watch at least {required}% of the video to continue. Progress counts only while the video is really playing.
             </p>
           </div>
         )}
@@ -372,13 +378,9 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
 function MaterialResourceViewer({ resourceId, onCompleted }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [viewPct, setViewPct] = useState(0);
   const [completed, setCompleted] = useState(false);
   const [readPages, setReadPages] = useState([]);
-  const [textReadSeconds, setTextReadSeconds] = useState(0);
-  const [requiredTextSeconds, setRequiredTextSeconds] = useState(0);
   const [readerError, setReaderError] = useState('');
-  const [textAtBottom, setTextAtBottom] = useState(false);
   const readerRef = useRef(null);
   const bottomRef = useRef(false);
   const completedRef = useRef(false);
@@ -396,12 +398,9 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
       const res = await axiosClient.get(`/child/learning/resources/material/${resourceId}`);
       setData(res.data);
       const p = res.data.progress || {};
-      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
       setCompleted(!!p.completed);
       completedRef.current = !!p.completed;
       setReadPages(p.read_pages || []);
-      setTextReadSeconds(Number(p.read_seconds || 0));
-      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
     } catch (err) {
       setReaderError(err.response?.data?.error || 'This learning material could not be loaded.');
     } finally {
@@ -413,10 +412,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     try {
       const { data: res } = await axiosClient.post(`/child/learning/progress/material/${resourceId}`, payload);
       const p = res.progress || {};
-      setViewPct(Math.min(100, Math.round(Number(p.view_percentage ?? p.progress_percentage ?? 0))));
       setReadPages(p.read_pages || []);
-      setTextReadSeconds(Number(p.read_seconds || 0));
-      setRequiredTextSeconds(Number(p.required_read_seconds || 0));
       setCompleted(!!p.completed);
       if (p.completed && !completedRef.current) {
         completedRef.current = true;
@@ -424,7 +420,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
       }
       setReaderError('');
     } catch (err) {
-      setReaderError(err.response?.data?.error || 'Your reading progress could not be saved. Check your connection and try again.');
+      setReaderError('We could not save this step just now. Please check your connection and try again.');
     }
   }, [resourceId]);
 
@@ -433,8 +429,31 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
   const fileUrl = resolveFileUrl(material.file_url);
   const isPdf = type === 'pdf' || /\.pdf(?:$|\?)/i.test(material.file_url || '');
   const textContent = material.content || material.text_content || '';
-  const reportVisiblePdfPage = useCallback((pageNumber, totalPages) => report({ reading_key: `pdf:${pageNumber}`, total_pages: totalPages }), [report]);
-  const pdfReadError = useCallback(() => setReaderError('This PDF could not be displayed here. Please ask your teacher to upload it again.'), []);
+  const reportVisiblePdfPage = useCallback((pageNumber, pageCount, pageWordCount, requiredTotalSeconds) => report({
+    reading_key: `pdf:${pageNumber}`,
+    total_pages: pageCount,
+    page_word_count: pageWordCount,
+    total_reading_seconds: requiredTotalSeconds,
+  }), [report]);
+  const reconcilePdfProgress = useCallback((pageCount, requirements) => {
+    const savedSegments = data?.progress?.reading_segments || [];
+    const secondsByPage = new Map(savedSegments
+      .filter((segment) => segment.segment_key.startsWith('pdf:'))
+      .map((segment) => [Number(segment.segment_key.slice(4)), Number(segment.active_seconds || 0)]));
+    const completedPages = [];
+    for (let page = 1; page <= pageCount; page += 1) {
+      const activeSeconds = secondsByPage.get(page) || 0;
+      const requiredSeconds = requirements[page]?.requiredSeconds || 15;
+      if (activeSeconds >= requiredSeconds) completedPages.push(page);
+    }
+    const allPagesComplete = completedPages.length === pageCount;
+    setReadPages(completedPages);
+    setCompleted(allPagesComplete);
+    completedRef.current = allPagesComplete;
+  }, [data]);
+  // PdfMaterialReader renders its own loading/decoding error. Keep this callback
+  // separate so report() can show heartbeat/progress API errors in the parent UI.
+  const pdfReadError = useCallback(() => {}, []);
 
   // Heartbeats are only accepted by the server while this reader is visible.
   useEffect(() => {
@@ -459,7 +478,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     const node = readerRef.current;
     if (!node || !textContent || isPdf || node.scrollHeight > node.clientHeight + 12) return;
     bottomRef.current = true;
-    setTextAtBottom(true);
     report({ reading_key: 'text', scroll_complete: true });
   }, [data, textContent, isPdf, report]);
 
@@ -467,7 +485,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
     const node = event.currentTarget;
     if (node.scrollTop + node.clientHeight >= node.scrollHeight - 12 && !bottomRef.current) {
       bottomRef.current = true;
-      setTextAtBottom(true);
       report({ reading_key: 'text', scroll_complete: true });
     }
   };
@@ -486,7 +503,6 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
 
   if (loading) return <div className="py-8 text-center"><div className="text-4xl animate-bounce">??</div><p>Getting your learning material...</p></div>;
 
-  const pct = Math.min(100, Math.round(viewPct));
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border-2 border-green-200 bg-gradient-to-br from-green-50 to-emerald-50 p-6">
@@ -495,10 +511,11 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
 
         {isPdf && fileUrl && <div ref={readerRef}>
           <PdfMaterialReader
-            url={fileUrl}
+            resourceId={resourceId}
             title={material.title || 'PDF reading'}
             readPages={readPages}
             onVisiblePage={reportVisiblePdfPage}
+            onDocumentLoaded={reconcilePdfProgress}
             onError={pdfReadError}
           />
           <p className="mt-3 text-center text-sm font-bold text-slate-600">Read every page here. Scrolling alone does not complete a page.</p>
@@ -530,22 +547,22 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
         {readerError && <div role="status" className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm font-bold text-amber-900">{readerError}</div>}
       </section>
 
-      <section className="rounded-2xl border-2 border-gray-200 bg-white p-6">
-        <div className="mb-3 flex items-center justify-between"><h4 className="text-lg font-black text-gray-800">Reading progress</h4><span className="text-2xl font-black text-green-600">{pct}%</span></div>
-        <div className="mb-3 h-4 w-full overflow-hidden rounded-full bg-gray-200"><div className="h-full bg-gradient-to-r from-green-500 to-emerald-600 transition-all duration-500" style={{ width: `${pct}%` }} /></div>
-        {completed ? <div className="rounded-xl border-2 border-green-300 bg-green-50 p-4 text-center"><p className="text-lg font-black text-green-700">Excellent! You finished this material.</p></div> : <div className="rounded-xl border-2 border-green-200 bg-green-50 p-4 text-center text-sm font-bold text-green-800">
-          {isPdf ? `Read all pages in the lesson. ${readPages.length} page(s) have enough reading time.` : textContent ? `Read the text and scroll to the end. ${textReadSeconds} / ${requiredTextSeconds} seconds${textAtBottom ? ' - end reached' : ''}.` : type === 'audio' ? 'Listen to the audio in the lesson to finish.' : type === 'image' ? 'Look at the picture for a little while to finish.' : 'Read this material in the lesson to continue.'}
-        </div>}
-      </section>
+      {completed && <p role="status" className="rounded-xl border-2 border-green-300 bg-green-50 p-4 text-center text-lg font-black text-green-700">
+        Excellent! You finished this material.
+      </p>}
     </div>
   );
 }
 
-function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
+function PdfMaterialReader({ resourceId, title, readPages, onVisiblePage, onDocumentLoaded, onError }) {
   const containerRef = useRef(null);
   const [pages, setPages] = useState([]);
   const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const [rendered, setRendered] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [pageRequirements, setPageRequirements] = useState({});
+  const [totalReadingSeconds, setTotalReadingSeconds] = useState(0);
   const pdfRef = useRef(null);
 
   useEffect(() => {
@@ -553,15 +570,62 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
     let pdfDocument;
     setPages([]);
     setError(false);
+    setErrorMessage('');
     setRendered(false);
-    pdfjsLib.getDocument(url).promise.then(async (pdf) => {
-      pdfDocument = pdf;
-      pdfRef.current = pdf;
-      if (cancelled) return;
-      setPages(Array.from({ length: pdf.numPages }, (_, index) => index + 1));
-    }).catch(() => { if (!cancelled) { setError(true); onError(); } });
+    setPageRequirements({});
+    setTotalReadingSeconds(0);
+    (async () => {
+      try {
+        const response = await axiosClient.get(`/child/learning/resources/material/${resourceId}/pdf`, { responseType: 'arraybuffer' });
+        let pdf;
+        try {
+          pdf = await pdfjsLib.getDocument({ data: new Uint8Array(response.data) }).promise;
+        } catch (parseError) {
+          throw Object.assign(new Error('The linked file downloaded, but it is not a readable PDF.'), { cause: parseError, isPdfParseError: true });
+        }
+        pdfDocument = pdf;
+        pdfRef.current = pdf;
+        if (cancelled) return;
+        const pageNumbers = Array.from({ length: pdf.numPages }, (_, index) => index + 1);
+        const requirements = await Promise.all(pageNumbers.map(async (pageNumber) => {
+          try {
+            const page = await pdf.getPage(pageNumber);
+            const text = await page.getTextContent();
+            const wordCount = text.items.map((item) => item.str || '').join(' ').trim().split(/\s+/).filter(Boolean).length;
+            const requiredSeconds = wordCount === 0 ? 15 : wordCount <= 30 ? 5 : wordCount <= 100 ? 10 : 15;
+            return [pageNumber, { wordCount, requiredSeconds }];
+          } catch {
+            return [pageNumber, { wordCount: 0, requiredSeconds: 15 }];
+          }
+        }));
+        if (cancelled) return;
+        const requirementMap = Object.fromEntries(requirements);
+        const requiredTotalSeconds = requirements.reduce((sum, [, item]) => sum + item.requiredSeconds, 0);
+        setPageRequirements(requirementMap);
+        setTotalReadingSeconds(requiredTotalSeconds);
+        onDocumentLoaded(pdf.numPages, requirementMap, requiredTotalSeconds);
+        setPages(pageNumbers);
+      } catch (loadError) {
+        if (cancelled) return;
+        const status = loadError.response?.status;
+        const message = loadError.isPdfParseError
+          ? 'The file downloaded, but it is damaged or is not a PDF. Ask your teacher to upload a valid PDF.'
+          : status === 401
+            ? 'Your learning session expired. Sign in again, then reopen this lesson.'
+            : status === 403
+              ? 'This lesson is not currently available to this learner. Ask your teacher for help.'
+              : status === 404
+                ? 'The PDF preview endpoint is missing. Restart the backend, refresh this page, and try again.'
+                : status
+                  ? `The PDF service returned error ${status}. Try again; if it continues, ask your teacher to upload the PDF directly.`
+                  : 'The PDF could not be reached. Check that the backend is running and your connection is available, then try again.';
+        setError(true);
+        setErrorMessage(message);
+        onError(message);
+      }
+    })();
     return () => { cancelled = true; pdfRef.current = null; pdfDocument?.destroy(); };
-  }, [url]);
+  }, [resourceId, loadAttempt, onDocumentLoaded]);
 
   useEffect(() => {
     let cancelled = false;
@@ -578,9 +642,16 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       await page.render({ canvasContext: context, viewport }).promise;
-    })).then(() => { if (!cancelled) setRendered(true); }).catch(() => { if (!cancelled) { setError(true); onError(); } });
+    })).then(() => { if (!cancelled) setRendered(true); }).catch(() => {
+      if (!cancelled) {
+        const message = 'The PDF downloaded, but its pages could not be drawn. Try loading it again or ask your teacher for a fresh PDF.';
+        setErrorMessage(message);
+        setError(true);
+        onError(message);
+      }
+    });
     return () => { cancelled = true; };
-  }, [pages, url]);
+  }, [pages, resourceId]);
 
   useEffect(() => {
     const root = containerRef.current;
@@ -591,23 +662,33 @@ function PdfMaterialReader({ url, title, readPages, onVisiblePage, onError }) {
         const pageNumber = Number(entry.target.dataset.pdfPage);
         if (entry.isIntersecting) {
           visiblePages.add(pageNumber);
-          onVisiblePage(pageNumber, pages.length);
+          const requirement = pageRequirements[pageNumber] || { wordCount: 0, requiredSeconds: 15 };
+          onVisiblePage(pageNumber, pages.length, requirement.wordCount, totalReadingSeconds);
         } else visiblePages.delete(pageNumber);
       }
-    }, { root, threshold: 0.6 });
+    }, { root, threshold: 0.35 });
     root.querySelectorAll('[data-pdf-page]').forEach((node) => observer.observe(node));
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      visiblePages.forEach((pageNumber) => onVisiblePage(pageNumber, pages.length));
+      visiblePages.forEach((pageNumber) => {
+        const requirement = pageRequirements[pageNumber] || { wordCount: 0, requiredSeconds: 15 };
+        onVisiblePage(pageNumber, pages.length, requirement.wordCount, totalReadingSeconds);
+      });
     }, 5000);
     const onVisibility = () => {
-      if (!document.hidden) visiblePages.forEach((pageNumber) => onVisiblePage(pageNumber, pages.length));
+      if (!document.hidden) visiblePages.forEach((pageNumber) => {
+        const requirement = pageRequirements[pageNumber] || { wordCount: 0, requiredSeconds: 15 };
+        onVisiblePage(pageNumber, pages.length, requirement.wordCount, totalReadingSeconds);
+      });
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => { observer.disconnect(); window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [pages, rendered, onVisiblePage]);
+  }, [pages, rendered, pageRequirements, totalReadingSeconds, onVisiblePage]);
 
-  if (error) return <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-6 text-center font-bold text-amber-900">PDF preview is unavailable. Ask your teacher to upload this document again.</div>;
+  if (error) return <div className="space-y-3 rounded-xl border-2 border-amber-300 bg-amber-50 p-6 text-center font-bold text-amber-900">
+    <p>{errorMessage}</p>
+    <button type="button" onClick={() => setLoadAttempt((attempt) => attempt + 1)} className="rounded-xl bg-amber-700 px-5 py-2 text-white hover:bg-amber-800">Try loading the PDF again</button>
+  </div>;
   return <div ref={containerRef} className="max-h-[650px] space-y-5 overflow-y-auto rounded-xl border-2 border-slate-300 bg-slate-100 p-3">
     {!pages.length && <p className="p-8 text-center font-bold text-slate-600">Opening {title}...</p>}
     {pages.map((pageNumber) => <div key={pageNumber} data-pdf-page={pageNumber} className="mx-auto w-fit max-w-full rounded-lg bg-white p-2 shadow">

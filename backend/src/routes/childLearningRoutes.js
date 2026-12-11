@@ -6,8 +6,10 @@ const {
   getCourseOverview,
   getLessonJourney,
   getResourceDetail,
+  getMaterialPdf,
   updateVideoProgress,
   updateMaterialProgress,
+  completeLearningCard,
   completeActivity,
   completeQuiz,
   getAchievements,
@@ -27,9 +29,11 @@ router.get('/lessons/:lessonId', getLessonJourney);
 
 // Resource details
 router.get('/resources/:resourceType/:resourceId', getResourceDetail);
+router.get('/resources/material/:materialId/pdf', getMaterialPdf);
 
 // Progress tracking
 router.post('/progress/video/:videoId', updateVideoProgress);
+router.post('/progress/material/:materialId/complete', completeLearningCard);
 router.post('/progress/material/:materialId', updateMaterialProgress);
 router.post('/progress/activity/:activityId/complete', completeActivity);
 router.post('/progress/quiz/:quizId/complete', completeQuiz);

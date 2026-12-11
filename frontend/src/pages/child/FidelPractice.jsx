@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import useVoiceGuide from '../../hooks/useVoiceGuide';
 import { pickPraise, VOWEL_ORDERS } from '../../utils/ethiopianLearning';
-import { normalizeLetters, vowelOrderCount } from '../../utils/practiceContent';
+import { normalizeLetters } from '../../utils/practiceContent';
 
 /**
  * FidelPractice
@@ -33,11 +33,7 @@ export default function FidelPractice({ activity, reference = {} }) {
     () => normalizeLetters(activity?.activity_config, reference),
     [activity?.activity_config, reference]
   );
-  const orderCount = useMemo(
-    () => vowelOrderCount(activity?.activity_config),
-    [activity?.activity_config]
-  );
-  const orders = useMemo(() => VOWEL_ORDERS.slice(0, orderCount), [orderCount]);
+  const orders = VOWEL_ORDERS;
 
   const canvasRef = useRef(null);
   const drawingRef = useRef(false);
@@ -45,14 +41,18 @@ export default function FidelPractice({ activity, reference = {} }) {
 
   const [letterIndex, setLetterIndex] = useState(0);
   const [orderIndex, setOrderIndex] = useState(0);
+  const [letterCaseIndex, setLetterCaseIndex] = useState(0);
   const [strokes, setStrokes] = useState([]);
   const [currentStroke, setCurrentStroke] = useState([]);
   const [traced, setTraced] = useState(() => new Set());
   const [celebrate, setCelebrate] = useState(false);
 
   const letter = letters[letterIndex] || letters[0];
+  const isEnglish = letter?.script === 'english';
   const syllableList = letter?.syllables || [];
-  const target = syllableList[orderIndex] || letter?.base || '';
+  const target = isEnglish && letterCaseIndex === 1
+    ? letter?.lowercase || letter?.base?.toLowerCase() || ''
+    : syllableList[orderIndex] || letter?.base || '';
   const praise = pickPraise(
     reference.encouragement_phrases,
     strokes.length + (traced?.size || 0)
@@ -93,55 +93,51 @@ export default function FidelPractice({ activity, reference = {} }) {
     setStrokes([]);
     setCurrentStroke([]);
     pointsRef.current = [];
-  }, [letterIndex, orderIndex]);
+  }, [letterIndex, orderIndex, letterCaseIndex]);
 
   const playLetterSound = useCallback((idx = orderIndex) => {
     if (!letter) return;
-    const soundChar = syllableList[idx] || letter.base;
+    const soundChar = isEnglish ? target : syllableList[idx] || letter.base;
+    const speechLang = isEnglish ? 'en-US' : 'am';
     const specificAudio = letter.syllable_audio?.[idx] || (idx === 0 ? letter.audio_url : null);
     if (specificAudio) {
       const audio = new Audio(specificAudio);
       audio.play().catch(() => {
-        voice.speak([
-          { text: soundChar, lang: 'am' },
-          { text: orders[idx]?.name || '', lang: 'am' },
-        ]);
+        voice.speak(isEnglish
+          ? [{ text: soundChar, lang: speechLang }]
+          : [{ text: soundChar, lang: speechLang }, { text: orders[idx]?.name || '', lang: speechLang }]);
       });
     } else {
-      voice.speak([
-        { text: soundChar, lang: 'am' },
-        { text: orders[idx]?.name || '', lang: 'am' },
-      ]);
+      voice.speak(isEnglish
+        ? [{ text: soundChar, lang: speechLang }]
+        : [{ text: soundChar, lang: speechLang }, { text: orders[idx]?.name || '', lang: speechLang }]);
     }
-  }, [letter, orderIndex, orders, syllableList, voice]);
+  }, [isEnglish, letter, orderIndex, orders, syllableList, target, voice]);
 
   // Speak the new character as soon as it appears, so a child who cannot read
   // always knows which sound to draw.
   useEffect(() => {
     if (!letter) return;
     const specificAudio = letter.syllable_audio?.[orderIndex] || (orderIndex === 0 ? letter.audio_url : null);
+    const speechParts = isEnglish
+      ? [{ text: target, lang: 'en-US' }]
+      : [{ text: syllableList[orderIndex] || letter.base, lang: 'am' }, { text: orders[orderIndex]?.name || '', lang: 'am' }];
     if (specificAudio) {
       const audio = new Audio(specificAudio);
       audio.play().catch(() => {
         voice.speakOnce(
-          `fidel-${letter.base}-${orderIndex}`,
-          [
-            { text: letter.base, lang: 'am' },
-            { text: orders[orderIndex]?.name || '', lang: 'am' },
-          ]
+          `letter-${letter.script}-${target}-${orderIndex}`,
+          speechParts
         );
       });
     } else {
       voice.speakOnce(
-        `fidel-${letter.base}-${orderIndex}`,
-        [
-          { text: letter.base, lang: 'am' },
-          { text: orders[orderIndex]?.name || '', lang: 'am' },
-        ]
+        `letter-${letter.script}-${target}-${orderIndex}`,
+        speechParts
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [letter?.base, orderIndex]);
+  }, [letter?.base, letter?.script, orderIndex, letterCaseIndex]);
 
   const resetCanvas = useCallback(() => {
     const ctx = canvasRef.current?.getContext('2d');
@@ -218,19 +214,21 @@ export default function FidelPractice({ activity, reference = {} }) {
     setCelebrate(false);
     setLetterIndex(index);
     setOrderIndex(0);
+    setLetterCaseIndex(0);
   };
 
   const nextLetter = () => {
     setCelebrate(false);
     setLetterIndex((prev) => (prev + 1) % letters.length);
     setOrderIndex(0);
+    setLetterCaseIndex(0);
   };
 
   const finishStroke = () => {
     if (!isDone || !letter) return;
     setCelebrate(true);
-    setTraced((prev) => new Set(prev).add(letter.base));
-    voice.speak([{ text: praise.text, lang: 'am' }]);
+    setTraced((prev) => new Set(prev).add(`${letter.script}:${target}`));
+    voice.speak([{ text: isEnglish ? 'Great job!' : praise.text, lang: isEnglish ? 'en-US' : 'am' }]);
   };
 
   // Nothing to trace: the instructor has not set any letters yet.
@@ -285,8 +283,9 @@ export default function FidelPractice({ activity, reference = {} }) {
                         : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
                     }`}
                   >
-                    {item.base}
-                    {traced.has(item.base) && (
+                    {item.script === 'english' ? `${item.base}${item.lowercase || item.base.toLowerCase()}` : item.base}
+                    {(traced.has(`${item.script}:${item.base}`) ||
+                      (item.lowercase && traced.has(`${item.script}:${item.lowercase}`))) && (
                       <span className="absolute -top-1 -right-1 text-base">⭐</span>
                     )}
                   </button>
@@ -299,7 +298,7 @@ export default function FidelPractice({ activity, reference = {} }) {
         {/* ── Step 2: hear and see the sound ── */}
         <section className="bg-white rounded-[2rem] border-4 border-amber-200 p-5 sm:p-6 shadow-sm">
           <h2 className="text-base sm:text-lg font-black text-amber-900 mb-3 flex items-center gap-2">
-            <span className="text-2xl">2️⃣</span> ድምፁን አስማም
+            <span className="text-2xl">2️⃣</span> {isEnglish ? 'Hear the letter' : 'ድምፁን አስማም'}
           </h2>
 
           <div className="flex flex-col sm:flex-row items-center gap-5">
@@ -311,6 +310,31 @@ export default function FidelPractice({ activity, reference = {} }) {
             </button>
 
             <div className="flex-1 w-full space-y-3">
+              {isEnglish && letter.lowercase && (
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { value: 0, label: `Uppercase ${letter.base}` },
+                    { value: 1, label: `Lowercase ${letter.lowercase}` },
+                  ].map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => {
+                        setCelebrate(false);
+                        setLetterCaseIndex(item.value);
+                      }}
+                      aria-pressed={letterCaseIndex === item.value}
+                      className={`rounded-full px-4 py-2 text-sm font-black transition ${
+                        letterCaseIndex === item.value
+                          ? 'bg-sky-600 text-white shadow'
+                          : 'bg-sky-50 text-sky-800 hover:bg-sky-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               {letter.explanation && (
                 <div className="bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 text-xs font-medium text-amber-900 flex items-center gap-2">
                   <span>💡</span>
@@ -357,21 +381,21 @@ export default function FidelPractice({ activity, reference = {} }) {
         <section className="bg-white rounded-[2rem] border-4 border-sky-200 p-5 sm:p-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <h2 className="text-base sm:text-lg font-black text-sky-900 flex items-center gap-2">
-              <span className="text-2xl">3️⃣</span> በጣት ጻፍ
+              <span className="text-2xl">3️⃣</span> {isEnglish ? 'Trace the letter' : 'በጣት ጻፍ'}
             </h2>
             <div className="flex items-center gap-2">
               <button
                 onClick={erase}
                 className="px-4 py-2.5 rounded-2xl bg-slate-100 text-slate-700 font-black text-sm active:scale-95 transition"
               >
-                🧽 አጥፋ
+                {isEnglish ? '🧽 Clear' : '🧽 አጥፋ'}
               </button>
               {letters.length > 1 && (
                 <button
                   onClick={nextLetter}
                   className="px-4 py-2.5 rounded-2xl bg-sky-600 text-white font-black text-sm active:scale-95 transition shadow"
                 >
-                  ➔ ቀጣይ ፊደል
+                  {isEnglish ? '➔ Next letter' : '➔ ቀጣይ ፊደል'}
                 </button>
               )}
             </div>
@@ -406,7 +430,9 @@ export default function FidelPractice({ activity, reference = {} }) {
               />
             </div>
             <span className="text-sm font-black text-slate-600 shrink-0">
-              {progress < 100 ? 'ገና ገና ጻፍ' : 'ጨርሷል!'}
+              {isEnglish
+                ? (progress < 100 ? 'Keep tracing!' : 'You did it!')
+                : (progress < 100 ? 'ገና ገና ጻፍ' : 'ጨርሷል!')}
             </span>
           </div>
         </section>
@@ -415,10 +441,10 @@ export default function FidelPractice({ activity, reference = {} }) {
         {letter.word && (
           <section className="bg-white rounded-[2rem] border-4 border-violet-200 p-5 sm:p-6 shadow-sm">
             <h2 className="text-base sm:text-lg font-black text-violet-900 mb-3 flex items-center gap-2">
-              <span className="text-2xl">4️⃣</span> በቃል ውስጥ
+              <span className="text-2xl">4️⃣</span> {isEnglish ? 'A word that starts with this letter' : 'በቃል ውስጥ'}
             </h2>
             <button
-              onClick={() => voice.speak([{ text: letter.word, lang: 'am' }])}
+              onClick={() => voice.speak([{ text: letter.word, lang: isEnglish ? 'en-US' : 'am' }])}
               className="w-full flex items-center gap-4 p-4 rounded-[1.5rem] bg-violet-50 border-2 border-violet-200 active:scale-[0.99] transition text-left"
             >
               <span className="text-6xl shrink-0">{letter.emoji}</span>
@@ -444,7 +470,9 @@ export default function FidelPractice({ activity, reference = {} }) {
               <div className="text-6xl">{praise.emoji}</div>
               <h3 className="text-2xl font-black text-emerald-950">{praise.text}</h3>
               <p className="text-sm font-black text-emerald-800">
-                የ{letter.base} ፊደልን ጨርርካል! በጣም ጥሩ ሥራ ነው።
+                {isEnglish
+                  ? `You traced ${target}! Amazing work.`
+                  : `የ${letter.base} ፊደልን ጨርርካል! በጣም ጥሩ ሥራ ነው።`}
               </p>
             </div>
           ) : (

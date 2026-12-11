@@ -49,6 +49,7 @@ async function publicUser(row) {
     email: row.email,
     full_name: row.full_name,
     role: row.role,
+    profile_image_url: row.profile_image_url || null,
     google_id: row.google_id || null,   // needed so frontend can detect Google-OAuth users
   };
   if (row.role === 'student') {
@@ -281,7 +282,7 @@ async function logout(req, res, next) {
 async function me(req, res, next) {
   try {
     const result = await query(
-      'SELECT id, email, full_name, role, google_id FROM users WHERE id = $1',
+      'SELECT id, email, full_name, role, google_id, profile_image_url FROM users WHERE id = $1',
       [req.user.id]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });

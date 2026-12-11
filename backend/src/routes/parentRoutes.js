@@ -8,6 +8,8 @@ const router = express.Router();
 const { requireAuth } = require('../middleware/auth');
 const { requireRole } = require('../middleware/rbac');
 const parentController = require('../controllers/parentController');
+const accountController = require('../controllers/accountController');
+const parentPinController = require('../controllers/parentPinController');
 
 // All parent routes require authentication and parent role
 router.use(requireAuth);
@@ -18,7 +20,9 @@ router.use(requireRole(['parent']));
 // ============================================================================
 router.get('/profile', parentController.getProfile);
 router.patch('/profile', parentController.updateProfile);
-router.post('/change-password', parentController.changePassword);
+router.post('/change-password', accountController.changePassword);
+router.get('/parent-pin', parentPinController.getPinStatus);
+router.put('/parent-pin', parentPinController.setPin);
 
 // ============================================================================
 // DASHBOARD

@@ -3,7 +3,24 @@ const { getStudentIdForUser, getParentIdForUser } = require('../utils/roleHelper
 const { getOrCreateRecommendation } = require('../services/childLessonRecommendationService');
 
 async function assertCanViewStudent(req, res, studentId) {
-  if (req.user.role === 'admin' || req.user.role === 'instructor') return true;
+  if (req.user.role === 'admin') return true;
+  if (req.user.role === 'instructor') {
+    const assignedCourse = await query(
+      `SELECT 1
+       FROM instructors i
+       JOIN students s ON s.id = $2
+       JOIN courses c ON c.grade_level_id = s.grade_level_id
+       LEFT JOIN instructor_assignments ia
+         ON ia.course_id = c.id AND ia.instructor_id = i.id AND ia.status = 'active'
+       WHERE i.user_id = $1
+         AND s.is_active = TRUE
+         AND c.status = 'published'
+         AND (c.instructor_id = i.id OR ia.id IS NOT NULL)
+       LIMIT 1`,
+      [req.user.id, studentId]
+    );
+    if (assignedCourse.rows.length > 0) return true;
+  }
   if (req.user.role === 'student') {
     const ownId = await getStudentIdForUser(req.user.id);
     if (String(ownId) === String(studentId)) return true;

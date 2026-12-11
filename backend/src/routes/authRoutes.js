@@ -1,8 +1,13 @@
 const express = require('express');
 const { requireAuth } = require('../middleware/auth');
+const { authorize } = require('../middleware/rbac');
+const { rateLimit } = require('../middleware/rateLimit');
+const { requireParentPinApproval } = require('../middleware/parentPinApproval');
 const authController = require('../controllers/authController');
 const authRegistrationController = require('../controllers/authRegistrationController');
 const adminApprovalController = require('../controllers/adminApprovalController');
+const accountController = require('../controllers/accountController');
+const parentPinController = require('../controllers/parentPinController');
 const passport = require('../config/passport');
 const { signAccessToken, signRefreshToken } = require('../utils/jwt');
 
@@ -13,8 +18,24 @@ router.post('/register/parent', authRegistrationController.registerParent);
 router.post('/register/instructor', authRegistrationController.registerInstructor);
 router.post('/login', authController.login);
 router.post('/refresh', authController.refresh);
-router.post('/logout', authController.logout);
+router.post('/logout', requireAuth, requireParentPinApproval('logout'), authController.logout);
+router.post(
+  '/child/logout',
+  requireAuth,
+  authorize('student', 'parent'),
+  requireParentPinApproval('logout', ['student', 'parent']),
+  authController.logout
+);
 router.get('/me', requireAuth, authController.me);
+router.post('/change-password', requireAuth, requireParentPinApproval('account'), accountController.changePassword);
+router.post('/profile-image', requireAuth, requireParentPinApproval('account'), accountController.uploadProfileImage);
+router.post(
+  '/parent-pin/verify',
+  requireAuth,
+  authorize('student', 'parent'),
+  rateLimit({ windowMs: 15 * 60 * 1000, max: 5, message: 'Too many incorrect PIN attempts. Please try again in 15 minutes.' }),
+  parentPinController.verifyPin
+);
 
 // --- Password Reset ---
 router.post('/forgot-password', authRegistrationController.forgotPassword);

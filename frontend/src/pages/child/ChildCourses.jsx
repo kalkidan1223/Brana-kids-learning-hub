@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import axiosClient from '../../api/axiosClient';
 
 /** Play interactive sound effects */
@@ -26,9 +26,14 @@ function playClickSound() {
 }
 
 export default function ChildCourses() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const selectedSubject = searchParams.get('subject');
   const [loading, setLoading] = useState(true);
   const [courses, setCourses] = useState([]);
+  const [subjects, setSubjects] = useState([]);
   const [error, setError] = useState('');
+  const visibleCourses = selectedSubject ? courses.filter(course => String(course.subject_id) === selectedSubject) : courses;
 
   useEffect(() => {
     fetchCourses();
@@ -37,8 +42,22 @@ export default function ChildCourses() {
   const fetchCourses = async () => {
     try {
       setLoading(true);
-      const response = await axiosClient.get('/child/courses');
+      const [response, dashboard] = await Promise.all([
+        axiosClient.get('/child/courses'),
+        axiosClient.get('/child/dashboard'),
+      ]);
       setCourses(response.data.courses || []);
+      setSubjects(dashboard.data.subjects || []);
+      const subjectId = searchParams.get('subject');
+      if (subjectId) {
+        const subjectCourses = (response.data.courses || []).filter(course => String(course.subject_id) === subjectId);
+        // A subject with one course can open its actual learning page directly.
+        // That existing page already displays the course lessons and progress.
+        if (subjectCourses.length === 1) {
+          navigate(`/child/courses/${subjectCourses[0].id}`, { replace: true });
+          return;
+        }
+      }
     } catch (err) {
       if (err.response?.status === 401) {
         setError('Please log in to continue');
@@ -92,17 +111,25 @@ export default function ChildCourses() {
           <div className="inline-flex items-center gap-2 bg-white/20 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2">
             <span>✨</span> Assigned Learning
           </div>
-          <h1 className="text-3xl sm:text-4xl font-black mb-2">My Courses 📚</h1>
-          <p className="text-base text-green-100 font-medium">Explore your courses, watch videos, and earn badges!</p>
+          <h1 className="text-3xl sm:text-4xl font-black mb-2">{selectedSubject ? (visibleCourses[0]?.subject_name || 'Subject Courses') : 'My Subjects'} 📚</h1>
+          <p className="text-base text-green-100 font-medium">Choose a subject to see its courses and lessons.</p>
         </div>
         <div className="bg-white/20 backdrop-blur-md px-4 py-3 rounded-2xl border border-white/30 text-center font-bold">
-          <div className="text-2xl font-black">{courses.length}</div>
-          <div className="text-xs text-green-100">Enrolled Courses</div>
+          <div className="text-2xl font-black">{selectedSubject ? visibleCourses.length : subjects.length}</div>
+          <div className="text-xs text-green-100">{selectedSubject ? 'Courses' : 'Subjects'}</div>
         </div>
       </div>
 
       {/* Courses Grid */}
-      {courses.length === 0 ? (
+      {!selectedSubject ? (
+        subjects.length ? <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3" role="list" aria-label="Your subjects">
+          {subjects.map((subject, index) => <Link key={subject.id} to={`/child/courses?subject=${subject.id}`} className="group overflow-hidden rounded-3xl border border-indigo-100 bg-white p-6 shadow-sm transition hover:-translate-y-1 hover:shadow-xl" style={{ animationDelay: `${index * 0.08}s` }}>
+            <div className="flex items-start justify-between"><span className="text-4xl" aria-hidden="true">{['📘','🔢','🎨','🌱','🔬'][index % 5]}</span><span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">{subject.course_count} courses</span></div>
+            <h2 className="mt-5 text-xl font-black text-slate-800">{subject.name}</h2><p className="mt-1 text-sm text-slate-500">{subject.lesson_count} lessons to explore</p>
+            <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-cyan-500" style={{ width: `${subject.progress}%` }} /></div><p className="mt-2 text-xs font-bold text-indigo-700">{subject.progress}% complete · Explore →</p>
+          </Link>)}
+        </div> : <EmptyCourses />
+      ) : visibleCourses.length === 0 ? (
         <div className="bg-white rounded-3xl p-12 text-center border border-green-100 shadow-sm max-w-lg mx-auto">
           <span className="text-6xl block mb-4">📚</span>
           <h2 className="text-2xl font-black text-slate-800 mb-2">No Courses Available Yet</h2>
@@ -111,14 +138,18 @@ export default function ChildCourses() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" role="list" aria-label="Available courses">
-          {courses.map((course, index) => (
+        <div><Link to="/child/courses" className="mb-4 inline-flex font-bold text-indigo-700">← All subjects</Link><div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" role="list" aria-label="Available courses">
+          {visibleCourses.map((course, index) => (
             <CourseCard key={course.id} course={course} index={index} />
           ))}
-        </div>
+        </div></div>
       )}
     </div>
   );
+}
+
+function EmptyCourses() {
+  return <div className="mx-auto max-w-lg rounded-3xl border border-indigo-100 bg-white p-12 text-center shadow-sm"><span className="mb-4 block text-6xl" aria-hidden="true">📚</span><h2 className="mb-2 text-2xl font-black text-slate-800">No subjects available yet</h2><p className="text-sm text-slate-600">Your teacher will add subjects and lessons for your grade. Please check back soon.</p></div>;
 }
 
 function CourseCard({ course, index }) {

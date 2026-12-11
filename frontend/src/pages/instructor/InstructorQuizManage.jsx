@@ -30,12 +30,19 @@ export default function InstructorQuizManage() {
 
   async function load() {
     setLoading(true);
+    setError('');
     try {
       const { data } = await axiosClient.get(`/quizzes/${id}`);
+      if (!data.quiz) {
+        setQuiz(null);
+        setQuestions([]);
+        setError('Quiz not found or you do not have access to it.');
+        return;
+      }
       setQuiz(data.quiz);
       setQuestions(data.questions || []);
     } catch (err) {
-      setError('Failed to load quiz');
+      setError(err.response?.data?.error || 'Failed to load quiz. Check the quiz ID and your access, then try again.');
     } finally {
       setLoading(false);
     }
@@ -119,6 +126,24 @@ export default function InstructorQuizManage() {
             <div className="animate-spin rounded-full h-16 w-16 border-4 border-blue-500 border-t-transparent mx-auto"></div>
             <p className="mt-4 text-gray-600 font-medium">Loading quiz...</p>
           </div>
+        </div>
+      </InstructorLayout>
+    );
+  }
+
+  if (error && !quiz) {
+    return (
+      <InstructorLayout>
+        <div className="mx-auto mt-12 max-w-xl rounded-3xl border border-rose-200 bg-white p-8 text-center shadow-sm">
+          <div className="mb-3 text-4xl" aria-hidden="true">⚠️</div>
+          <h1 className="text-xl font-black text-slate-900">Could not open this quiz</h1>
+          <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p>
+          <Link
+            to="/instructor/quizzes"
+            className="mt-6 inline-flex rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-amber-700"
+          >
+            Back to Quizzes
+          </Link>
         </div>
       </InstructorLayout>
     );

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import axiosClient from '../../api/axiosClient';
 import ChildAvatar from '../../components/child/ChildAvatar';
+import ParentPinPrompt from '../../components/ParentPinPrompt';
 
 /** Play interactive sound effects */
 function playClickSound() {
@@ -34,6 +35,7 @@ export default function ChildProfile() {
   const [isEditing, setIsEditing] = useState(false);
   const [selectedAvatar, setSelectedAvatar] = useState(1);
   const [selectedColor, setSelectedColor] = useState(1);
+  const [parentPinAction, setParentPinAction] = useState('');
 
   useEffect(() => {
     fetchProfile();
@@ -114,8 +116,12 @@ export default function ChildProfile() {
           </div>
           <button
             onClick={() => {
-              setIsEditing(!isEditing);
-              playClickSound();
+              if (!isEditing && (user?.role === 'student' || user?.role === 'parent')) {
+                setParentPinAction('account');
+              } else {
+                setIsEditing(!isEditing);
+                playClickSound();
+              }
             }}
             className="mt-4 px-6 py-2 bg-white/20 hover:bg-white/30 text-white rounded-xl font-bold text-sm transition hover:scale-105"
           >
@@ -169,11 +175,30 @@ export default function ChildProfile() {
       </div>
 
       <button
-        onClick={logout}
+        onClick={() => {
+          if (user?.role === 'student' || user?.role === 'parent') setParentPinAction('logout');
+          else logout();
+        }}
         className="w-full px-6 py-4 bg-gradient-to-r from-red-500 to-red-600 text-white rounded-2xl font-bold text-lg hover:from-red-600 hover:to-red-700 transition"
       >
         Logout
       </button>
+
+      {parentPinAction && (
+        <ParentPinPrompt
+          action={parentPinAction}
+          onCancel={() => setParentPinAction('')}
+          onVerified={() => {
+            const action = parentPinAction;
+            setParentPinAction('');
+            if (action === 'logout') logout({ fromChildPortal: user?.role === 'parent' });
+            if (action === 'account') {
+              setIsEditing(true);
+              playClickSound();
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

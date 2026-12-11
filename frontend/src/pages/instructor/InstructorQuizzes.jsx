@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   MdQuiz, MdAdd, MdSearch, MdFilterList,
   MdEdit, MdDelete, MdOpenInNew, MdClose,
@@ -10,6 +10,7 @@ import axiosClient from '../../api/axiosClient';
 import QuizBuilder from '../../components/instructor/QuizBuilder';
 
 export default function InstructorQuizzes() {
+  const navigate = useNavigate();
   const [quizzes, setQuizzes] = useState([]);
   const [courses, setCourses] = useState([]);
   const [lessons, setLessons] = useState([]);
@@ -20,7 +21,6 @@ export default function InstructorQuizzes() {
 
   // Builder Modal State
   const [builderOpen, setBuilderOpen] = useState(false);
-  const [editingQuiz, setEditingQuiz] = useState(null);
   const [targetLessonId, setTargetLessonId] = useState('');
   const [showLessonPicker, setShowLessonPicker] = useState(false);
   const [pickerCourseId, setPickerCourseId] = useState('');
@@ -95,16 +95,12 @@ export default function InstructorQuizzes() {
   function proceedWithLesson(lessonId) {
     setTargetLessonId(lessonId);
     setShowLessonPicker(false);
-    setEditingQuiz(null);
     setBuilderOpen(true);
   }
 
-  function startEdit(q) {
-    setEditingQuiz(q);
-    setTargetLessonId(q.lesson_id);
-    setBuilderOpen(true);
+  function openQuizQuestions(quizId) {
+    navigate(`/instructor/quizzes/${quizId}`);
   }
-
   const filtered = quizzes.filter((q) => {
     if (!search.trim()) return true;
     const term = search.toLowerCase();
@@ -217,7 +213,21 @@ export default function InstructorQuizzes() {
               return (
                 <div
                   key={q.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col justify-between"
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`Open questions and stats for ${q.title}`}
+                  onClick={(event) => {
+                    if (event.target.closest('a, button')) return;
+                    openQuizQuestions(q.id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openQuizQuestions(q.id);
+                    }
+                  }}
+                  className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col justify-between cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2 mb-2">
@@ -282,15 +292,21 @@ export default function InstructorQuizzes() {
 
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => startEdit(q)}
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate(`/instructor/quizzes/${q.id}/edit`);
+                        }}
                         className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-sm transition"
                         title="Edit Quiz Settings"
+                        aria-label={`Edit settings for ${q.title}`}
                       >
                         <MdEdit />
                       </button>
 
                       <Link
                         to={`/instructor/quizzes/${q.id}`}
+                        onClick={(event) => event.stopPropagation()}
                         className="inline-flex items-center gap-1 font-bold text-xs bg-amber-50 hover:bg-amber-100 text-amber-800 px-3 py-1.5 rounded-lg transition"
                       >
                         <span>Questions & Stats</span>
@@ -361,7 +377,6 @@ export default function InstructorQuizzes() {
             open={builderOpen}
             onClose={() => setBuilderOpen(false)}
             lessonId={targetLessonId}
-            quiz={editingQuiz}
             onSaved={() => {
               setBuilderOpen(false);
               loadQuizzes();

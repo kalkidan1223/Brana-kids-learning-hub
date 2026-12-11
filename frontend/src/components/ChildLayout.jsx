@@ -1,13 +1,15 @@
 ﻿import { Outlet, useLocation, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import ThemeToggle from './ThemeToggle';
+import AccountMenu from './AccountMenu';
+import ParentPinPrompt from './ParentPinPrompt';
 import axiosClient, { setActiveChildId, getActiveChildId } from '../api/axiosClient';
 import { useEffect, useState } from 'react';
 import { pickVoice, readVoicePreference, writeVoicePreference } from '../hooks/useVoiceGuide';
 
 const NAV_ITEMS = [
   { path: '/child', label: 'Home', icon: '🏠' },
-  { path: '/child/courses', label: 'Lessons', icon: '📚' },
+  { path: '/child/courses', label: 'Subjects', icon: '📚' },
   { path: '/child/activities', label: 'Play', icon: '🎯' },
   { path: '/child/progress', label: 'My Stars', icon: '⭐' },
   { path: '/child/quizzes', label: 'Quizzes', icon: '📝' },
@@ -86,6 +88,30 @@ export default function ChildLayout() {
   const [child, setChild] = useState(null);
   const [siblingChildren, setSiblingChildren] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(readVoicePreference);
+  const [headerVisible, setHeaderVisible] = useState(true);
+  const [parentPinAction, setParentPinAction] = useState('');
+
+  useEffect(() => {
+    let lastScrollY = window.scrollY;
+
+    const handleScroll = () => {
+      const currentScrollY = window.scrollY;
+      if (currentScrollY <= 0) {
+        setHeaderVisible(true);
+        lastScrollY = 0;
+        return;
+      }
+
+      const scrollDelta = currentScrollY - lastScrollY;
+      if (Math.abs(scrollDelta) < 8) return;
+
+      setHeaderVisible(scrollDelta < 0);
+      lastScrollY = currentScrollY;
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   useEffect(() => {
     fetchChildInfo();
@@ -147,7 +173,12 @@ export default function ChildLayout() {
 
   return (
     <div className="child-portal min-h-screen flex flex-col bg-[#fffaf0] text-slate-800 dark:bg-slate-950 dark:text-slate-100">
-      <div className="sticky top-0 z-50">
+      <div
+        className={`sticky top-0 z-50 transition-transform duration-300 ease-in-out ${
+          headerVisible ? 'translate-y-0' : '-translate-y-full'
+        }`}
+        onFocusCapture={() => setHeaderVisible(true)}
+      >
       {/* Parent Mode Top Ribbon */}
       {user?.role === 'parent' && (
         <aside aria-label="Parent assistance controls" className="bg-gradient-to-r from-purple-600 via-pink-600 to-orange-500 text-white px-4 py-2 text-sm shadow-sm flex flex-wrap items-center justify-between gap-3">
@@ -174,7 +205,7 @@ export default function ChildLayout() {
               </div>
             )}
             <button
-              onClick={() => navigate('/parent/dashboard')}
+              onClick={() => setParentPinAction('return-to-parent')}
               className="bg-white text-purple-900 hover:bg-purple-50 px-3 py-1 rounded-lg text-xs font-bold transition shadow-sm"
             >
               ወደ ወላጅ ገጽ ተመለስ ↩
@@ -207,6 +238,8 @@ export default function ChildLayout() {
               <ThemeToggle compact={true} />
 
               {/* Sound toggle */}
+              {user?.role === 'student' && <AccountMenu user={user} />}
+
               <button
                 onClick={() => {
                   const next = !soundEnabled;
@@ -229,7 +262,9 @@ export default function ChildLayout() {
               {/* Logout */}
               <button
                 onClick={() => {
-                  if (confirm('Are you sure you want to log out?')) {
+                  if (user?.role === 'student' || user?.role === 'parent') {
+                    setParentPinAction('logout');
+                  } else if (confirm('Are you sure you want to log out?')) {
                     logout();
                   }
                 }}
@@ -277,6 +312,21 @@ export default function ChildLayout() {
       <main className="flex-1 max-w-7xl mx-auto px-4 py-6 w-full" role="main">
         <Outlet />
       </main>
+
+      {parentPinAction && (
+        <ParentPinPrompt
+          action={parentPinAction}
+          onCancel={() => setParentPinAction('')}
+          onVerified={() => {
+            const action = parentPinAction;
+            setParentPinAction('');
+            if (action === 'logout') {
+              logout({ fromChildPortal: user?.role === 'parent' });
+            }
+            if (action === 'return-to-parent') navigate('/parent/dashboard');
+          }}
+        />
+      )}
 
       {/* Footer */}
       <footer className="mt-auto border-t border-slate-200 bg-white py-4 dark:border-slate-700 dark:bg-slate-900">

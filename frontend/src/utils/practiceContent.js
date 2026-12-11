@@ -94,9 +94,9 @@ export function tileMetaFor(pin) {
 // rather than showing an empty screen to a six-year-old.
 
 /**
- * Letter tracing: an array of { base, sound, syllables[], word, emoji }.
- * Falls back to the reference fidel letters, and pairs each with its example
- * word from the picture-word table.
+ * Letter tracing: an array of Amharic or English letter entries.
+ * Amharic entries use reference Fidel syllables; English entries preserve their
+ * uppercase/lowercase pair and never inherit Amharic vowel orders.
  */
 export function normalizeLetters(config, reference = {}) {
   const fromConfig = Array.isArray(config?.letters) ? config.letters : [];
@@ -104,17 +104,22 @@ export function normalizeLetters(config, reference = {}) {
     .filter((l) => l && typeof l.base === 'string' && l.base.trim())
     .map((l) => {
       const base = l.base.trim();
-      const refLetter = (reference.fidel_letters || []).find((f) => f.base_char === base);
+      const script = l.script || (/^[A-Za-z]$/.test(base) ? 'english' : 'amharic');
+      const refLetter = script === 'amharic'
+        ? (reference.fidel_letters || []).find((f) => f.base_char === base)
+        : null;
       const refWord = (reference.picture_words || []).find(
-        (w) => w.example_for_letter === base
+        (w) => script === 'amharic' && w.example_for_letter === base
       );
       return {
         base,
+        script,
+        lowercase: l.lowercase || (script === 'english' ? base.toLowerCase() : null),
         sound: l.sound || refLetter?.sound || '',
         // The 7 vowel orders come from the reference table, never re-typed.
-        syllables: Array.isArray(l.syllables) && l.syllables.length === 7
+        syllables: script === 'amharic' && Array.isArray(l.syllables) && l.syllables.length === 7
           ? l.syllables
-          : refLetter?.syllables || [],
+          : script === 'amharic' ? refLetter?.syllables || [] : [],
         word: l.word || refWord?.word || base,
         emoji: l.emoji || refWord?.emoji || '🔤',
         english: l.english || refWord?.english || '',
@@ -132,6 +137,7 @@ export function normalizeLetters(config, reference = {}) {
     const refWord = (reference.picture_words || []).find((w) => w.example_for_letter === f.base_char);
     return {
       base: f.base_char,
+      script: 'amharic',
       sound: f.sound,
       syllables: f.syllables || [],
       word: refWord?.word || f.base_char,
@@ -145,11 +151,44 @@ export function normalizeLetters(config, reference = {}) {
   });
 }
 
-/** How many vowel orders this tracing activity teaches. Default all 7. */
-export function vowelOrderCount(config) {
-  const n = Number(config?.vowel_order_count);
-  if (!Number.isFinite(n)) return 7;
-  return Math.min(7, Math.max(1, n));
+/** Expand instructor-selected letters into the forms children trace. */
+export function traceCharactersFromConfig(config) {
+  const selectedLetters = Array.isArray(config?.letters) ? config.letters : [];
+  if (selectedLetters.length > 0) {
+    return selectedLetters.flatMap((letter) => {
+      if (typeof letter === 'string') {
+        const base = letter.trim();
+        return base ? [/^[A-Za-z]$/.test(base) ? `${base}${base.toLowerCase()}` : base] : [];
+      }
+      if (!letter || typeof letter !== 'object') return [];
+
+      const base = String(letter.base || letter.character || letter.value || '').trim();
+      if (!base) return [];
+
+      const script = String(letter.script || '').toLowerCase();
+      if (script === 'english' || (!script && /^[A-Za-z]$/.test(base))) {
+        const lowercase = String(letter.lowercase || base.toLowerCase()).trim();
+        return [`${base}${lowercase}`];
+      }
+
+      const syllables = Array.isArray(letter.syllables)
+        ? letter.syllables.map((form) => String(form || '').trim()).filter(Boolean)
+        : [];
+      return syllables.length === 7 ? syllables : [base];
+    });
+  }
+
+  const rawTraceItems =
+    config?.trace_chars ?? config?.items ?? config?.trace_char ?? config?.character ?? config?.symbol;
+  const traceItems = Array.isArray(rawTraceItems) ? rawTraceItems : [rawTraceItems];
+  return traceItems.flatMap((item) => {
+    if (typeof item === 'string') {
+      return item.split(',').map((character) => character.trim()).filter(Boolean);
+    }
+    if (!item || typeof item !== 'object') return [];
+    const character = String(item.base || item.character || item.value || '').trim();
+    return character ? [character] : [];
+  });
 }
 
 /**

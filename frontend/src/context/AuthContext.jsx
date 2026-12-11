@@ -10,6 +10,11 @@ export function AuthProvider({ children }) {
   // On first load, try to silently refresh — if the httpOnly cookie is
   // still valid this restores the session without asking the user to log in.
   useEffect(() => {
+    if (window.location.pathname === '/auth/callback') {
+      setLoading(false);
+      return;
+    }
+
     (async () => {
       try {
         const { data } = await axiosClient.post('/auth/refresh');
@@ -64,9 +69,9 @@ export function AuthProvider({ children }) {
     setUser(userData);
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async ({ fromChildPortal = false } = {}) => {
     try {
-      await axiosClient.post('/auth/logout');
+      await axiosClient.post(fromChildPortal ? '/auth/child/logout' : '/auth/logout');
     } catch {}
     if (typeof window !== 'undefined') {
       sessionStorage.clear();

@@ -1,6 +1,6 @@
 const { query } = require('../config/db');
-const { gradeAnswer } = require('../utils/quizGrading');
 const { getLessonAccess } = require('../utils/learningAccess');
+const childController = require('./childController');
 
 // Helper: Get student record from user
 async function getStudentFromUser(userId) {
@@ -609,7 +609,8 @@ async function getQuiz(req, res, next) {
 
     // Get questions
     const questions = await query(
-      'SELECT * FROM quiz_questions WHERE quiz_id = $1 ORDER BY order_index, id',
+      `SELECT id, quiz_id, question_text, question_type, options, points, order_index, question_config
+       FROM quiz_questions WHERE quiz_id = $1 AND is_active = TRUE ORDER BY order_index, id`,
       [id]
     );
 
@@ -630,65 +631,10 @@ async function getQuiz(req, res, next) {
 }
 
 // POST /api/students/quizzes/:id/submit - Submit quiz answers
+// Submit through the shared validated child quiz attempt workflow.
 async function submitQuiz(req, res, next) {
-  try {
-    const { id } = req.params;
-    const { answers } = req.body; // { questionId: answer }
-    const student = await getStudentFromUser(req.user.id);
-    
-    if (!student) {
-      return res.status(404).json({ error: 'Student profile not found' });
-    }
-
-    // Verify quiz exists and get questions
-    const questions = await query(
-      `SELECT qq.*, q.lesson_id, c.grade_level_id
-       FROM quiz_questions qq
-       JOIN quizzes q ON q.id = qq.quiz_id
-       JOIN lessons l ON l.id = q.lesson_id
-       JOIN courses c ON c.id = l.course_id
-       WHERE qq.quiz_id = $1`,
-      [id]
-    );
-
-    if (questions.rows.length === 0) {
-      return res.status(404).json({ error: 'Quiz not found' });
-    }
-
-    if (questions.rows[0].grade_level_id !== student.grade_level_id) {
-      return res.status(403).json({ error: 'Access denied' });
-    }
-
-    // Calculate score
-    let score = 0;
-    let totalPoints = 0;
-
-    questions.rows.forEach(q => {
-      totalPoints += q.points || 1;
-      if (gradeAnswer(q, answers[q.id])) {
-        score += q.points || 1;
-      }
-    });
-
-    // Save result
-    const result = await query(
-      `INSERT INTO quiz_results (student_id, quiz_id, score, total_points, answers)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [student.id, id, score, totalPoints, JSON.stringify(answers)]
-    );
-
-    res.json({
-      success: true,
-      result: result.rows[0],
-      score,
-      total_points: totalPoints,
-      percentage: Math.round((score / totalPoints) * 100),
-      message: score >= totalPoints * 0.7 ? 'Great job! 🎉' : 'Good effort! Keep practicing! 💪',
-    });
-  } catch (err) {
-    next(err);
-  }
+  req.params.quizId = req.params.id;
+  return childController.submitQuiz(req, res, next);
 }
 
 // GET /api/students/progress - Overall progress summary

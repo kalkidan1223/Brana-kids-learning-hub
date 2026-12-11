@@ -64,7 +64,7 @@ function ViewModal({ parent, onClose }) {
                 ['Phone', parent.phone],
                 ['Date of Birth', parent.date_of_birth ? new Date(parent.date_of_birth).toLocaleDateString() : '—'],
                 ['Relationship', relationship],
-                ['Status', <StatusBadge key="s" isActive={parent.is_active} />],
+                ['Status', <StatusBadge key="s" isActive={parent.is_active} status={parent.status} />],
                 ['Last Login', parent.last_login_at ? new Date(parent.last_login_at).toLocaleDateString() : 'Never'],
                 ['Registered', new Date(parent.created_at).toLocaleDateString()],
               ].map(([label, val]) => (
@@ -227,15 +227,20 @@ export default function AdminParents() {
     setError('');
     try {
       const params = new URLSearchParams();
-      // tab filtering
-      if (tab === 'active') params.set('is_active', 'true');
-      else if (tab === 'rejected' || tab === 'suspended' || tab === 'pending') {
-        // These come from registration_requests — for approved parents we filter by is_active
-        // We use the generic listParents and filter client-side for status tabs
+      let all;
+      if (tab === 'pending' || tab === 'rejected') {
+        const { data } = await axiosClient.get(`/admin/approval/registration-requests?status=${tab}`);
+        all = (data.registration_requests || []).map(request => ({
+          ...request,
+          created_at: request.submitted_at,
+          guardian_relationship: 'parent',
+        }));
+      } else {
+        if (tab === 'active') params.set('is_active', 'true');
+        params.set('limit', '300');
+        const { data } = await axiosClient.get(`/admin/parents?${params}`);
+        all = data.parents || [];
       }
-      params.set('limit', '300');
-      const { data } = await axiosClient.get(`/admin/parents?${params}`);
-      let all = data.parents || [];
 
       // exceptional filter
       if (tab === 'exceptional') all = all.filter(p => p.guardian_relationship && p.guardian_relationship !== 'parent');
@@ -354,17 +359,19 @@ export default function AdminParents() {
                     <td className="px-4 py-3 text-sm text-slate-500">{p.email}</td>
                     <td className="px-4 py-3 text-sm text-slate-600">{p.phone || '—'}</td>
                     <td className="px-4 py-3 text-sm text-slate-600 capitalize">{p.guardian_relationship || 'parent'}</td>
-                    <td className="px-4 py-3"><StatusBadge isActive={p.is_active} /></td>
+                    <td className="px-4 py-3"><StatusBadge isActive={p.is_active} status={p.status} /></td>
                     <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">{new Date(p.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button onClick={() => setViewParent(p)} className="rounded-lg bg-slate-100 hover:bg-violet-100 hover:text-violet-700 text-slate-600 px-2.5 py-1 text-xs font-medium transition flex items-center gap-1">
                           <MdPerson className="text-sm" /> View
                         </button>
-                        <button onClick={() => handleToggle(p.id, p.is_active)}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-medium transition flex items-center gap-1 ${p.is_active ? 'bg-red-50 hover:bg-red-100 text-red-600' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'}`}>
-                          {p.is_active ? <><MdPause className="text-sm" />Deactivate</> : <><MdPlayArrow className="text-sm" />Activate</>}
-                        </button>
+                        {!p.status && (
+                          <button onClick={() => handleToggle(p.id, p.is_active)}
+                            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition flex items-center gap-1 ${p.is_active ? 'bg-red-50 hover:bg-red-100 text-red-600' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700'}`}>
+                            {p.is_active ? <><MdPause className="text-sm" />Deactivate</> : <><MdPlayArrow className="text-sm" />Activate</>}
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

@@ -48,7 +48,7 @@ export default function InstructorSubjects() {
   return (
     <InstructorLayout>
       <main className="mx-auto max-w-6xl space-y-6 pb-10">
-        <header className="rounded-3xl bg-gradient-to-br from-indigo-700 to-violet-700 p-6 text-white shadow-lg sm:p-8">
+        <header className="rounded-3xl bg-gradient-to-r from-[#0f2357] via-[#173b8f] to-[#1d4ed8] p-6 text-white shadow-lg sm:p-8">
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-100">Teaching workspace</p>
           <h1 className="mt-2 flex items-center gap-3 text-2xl font-black sm:text-3xl"><MdMenuBook /> My Subject Assignments</h1>
           <p className="mt-2 max-w-2xl text-sm text-indigo-100">Your assigned subjects are grouped by grade. Open a learning area to manage its lessons and classroom content.</p>

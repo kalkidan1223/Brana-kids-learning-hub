@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import AccountMenu from './AccountMenu';
 import ThemeToggle from './ThemeToggle';
 
 const ROLE_LINKS = {
@@ -77,7 +78,7 @@ export default function Layout({ children }) {
             <ThemeToggle />
             {user && (
               <>
-                <span className="text-sm text-slate-500 hidden sm:block">{user.full_name}</span>
+                <AccountMenu user={user} showName />
                 <button
                   onClick={handleLogout}
                   className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-200 transition-colors"

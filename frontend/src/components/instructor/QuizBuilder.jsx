@@ -19,7 +19,7 @@ const EMPTY_SETTINGS = {
   title: '',
   description: '',
   instructions: '',
-  time_limit_seconds: '',
+  time_limit_minutes: '',
   passing_score: '',
   max_score: '',
   attempt_limit: '1',
@@ -80,6 +80,11 @@ function parseMatchingPairs(q) {
   return [];
 }
 
+function minutesToSeconds(minutes) {
+  if (minutes === '' || minutes === null || minutes === undefined) return null;
+  return Math.round(Number(minutes) * 60);
+}
+
 // Collects the matching pairs from any shape a matching question can be in:
 // the editor form (`parseMatchingPairs`), the saved API shape (`options.pairs`),
 // the legacy shape (`options.questions` + `options.answers`) or the oldest
@@ -123,6 +128,7 @@ function toApiQuestion(q) {
       points: Number(q.points) || 1,
       explanation: q.explanation || null,
       options: { pairs: validPairs },
+      curriculum_objective_id: q.curriculum_objective_id || null,
       question_config: (q.media_url || (q.question_config?.media_url))
         ? { media_url: q.media_url || q.question_config?.media_url }
         : (q.question_config && Object.keys(q.question_config).length ? q.question_config : null),
@@ -138,6 +144,7 @@ function toApiQuestion(q) {
     points: Number(q.points) || 1,
     explanation: q.explanation || null,
     options, // Backend will JSON.stringify this
+    curriculum_objective_id: q.curriculum_objective_id || null,
     question_config: (q.media_url || (q.question_config?.media_url))
       ? { media_url: q.media_url || q.question_config?.media_url }
       : (q.question_config && Object.keys(q.question_config).length ? q.question_config : null),
@@ -147,6 +154,7 @@ function toApiQuestion(q) {
 export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) {
   const [settings, setSettings] = useState({ ...EMPTY_SETTINGS });
   const [questions, setQuestions] = useState([]);
+  const [curriculumObjectives, setCurriculumObjectives] = useState([]);
   const [questionForm, setQuestionForm] = useState({ ...EMPTY_QUESTION });
   const [mode, setMode] = useState('create');
   const [activeId, setActiveId] = useState(null);
@@ -187,7 +195,11 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
           while (list.length < 4) list.push('');
           options = list;
         }
-        return { ...q, options };
+        return {
+          ...q,
+          options,
+          selectedOptionIndex: q.question_type === 'mcq' ? options.indexOf(q.correct_answer) : null,
+        };
       });
       setQuestions(formattedQuestions);
     } catch (err) {
@@ -200,6 +212,9 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
 
   useEffect(() => {
     if (!open) return;
+    axiosClient.get('/curriculum-objectives')
+      .then(({ data }) => setCurriculumObjectives(data.objectives || []))
+      .catch(() => setCurriculumObjectives([]));
     setPreview(false);
     setError('');
     setNotice('');
@@ -208,7 +223,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
     setQuestionForm({ 
       ...EMPTY_QUESTION, 
       options: ['', '', '', ''], 
-      selectedOptionIndex: 0,
+      selectedOptionIndex: null,
       parseMatchingPairs: [
         { id: Date.now() + 0, question: '', answer: '' },
         { id: Date.now() + 1, question: '', answer: '' },
@@ -224,7 +239,9 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
         title: quiz.title || '',
         description: quiz.description || '',
         instructions: quiz.instructions || '',
-        time_limit_seconds: quiz.time_limit_seconds || '',
+        time_limit_minutes: quiz.time_limit_seconds
+          ? Number((Number(quiz.time_limit_seconds) / 60).toFixed(2))
+          : '',
         passing_score: quiz.passing_score || '',
         max_score: quiz.max_score || '',
         attempt_limit: quiz.attempt_limit ?? '1',
@@ -254,7 +271,12 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
     setNotice('');
     setBusy(true);
     try {
-      const { data } = await axiosClient.post(`/lessons/${lessonId}/quizzes`, { ...settings, status });
+      const { time_limit_minutes, ...quizSettings } = settings;
+      const { data } = await axiosClient.post(`/lessons/${lessonId}/quizzes`, {
+        ...quizSettings,
+        time_limit_seconds: minutesToSeconds(time_limit_minutes),
+        status,
+      });
       const createdId = data.quiz.id;
       if (questions.length > 0) {
         try {
@@ -293,7 +315,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
         title: settings.title,
         description: settings.description || null,
         instructions: settings.instructions || null,
-        time_limit_seconds: settings.time_limit_seconds ? Number(settings.time_limit_seconds) : null,
+        time_limit_seconds: minutesToSeconds(settings.time_limit_minutes),
         passing_score: settings.passing_score ? Number(settings.passing_score) : null,
         max_score: settings.max_score ? Number(settings.max_score) : null,
         attempt_limit: Number(settings.attempt_limit) || 1,
@@ -362,7 +384,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
     setQuestionForm({ 
       ...EMPTY_QUESTION, 
       options: ['', '', '', ''], 
-      selectedOptionIndex: 0,
+      selectedOptionIndex: null,
       parseMatchingPairs: [
         { id: Date.now() + 0, question: '', answer: '' },
         { id: Date.now() + 1, question: '', answer: '' },
@@ -457,8 +479,9 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
       correct_answer: q.correct_answer || '',
       points: q.points || '1',
       explanation: q.explanation || '',
+      curriculum_objective_id: q.curriculum_objective_id ? String(q.curriculum_objective_id) : '',
       media_url: q.question_config?.media_url || '',
-      selectedOptionIndex: 0,
+      selectedOptionIndex: q.question_type === 'mcq' ? options.indexOf(q.correct_answer) : null,
       parseMatchingPairs: parseMatchingPairs
     });
 
@@ -515,7 +538,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
         setQuestionForm({ 
       ...EMPTY_QUESTION, 
       options: ['', '', '', ''], 
-      selectedOptionIndex: 0,
+      selectedOptionIndex: null,
       parseMatchingPairs: [
         { id: Date.now() + 0, question: '', answer: '' },
         { id: Date.now() + 1, question: '', answer: '' },
@@ -541,7 +564,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
       setQuestionForm({ 
       ...EMPTY_QUESTION, 
       options: ['', '', '', ''], 
-      selectedOptionIndex: 0,
+      selectedOptionIndex: null,
       parseMatchingPairs: [
         { id: Date.now() + 0, question: '', answer: '' },
         { id: Date.now() + 1, question: '', answer: '' },
@@ -557,7 +580,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
     setQuestionForm({ 
       ...EMPTY_QUESTION, 
       options: ['', '', '', ''], 
-      selectedOptionIndex: 0,
+      selectedOptionIndex: null,
       parseMatchingPairs: [
         { id: Date.now() + 0, question: '', answer: '' },
         { id: Date.now() + 1, question: '', answer: '' },
@@ -844,15 +867,26 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                   onChange={(e) => {
                     const newOptions = [...(questionForm.options || ['', '', '', ''])];
                     newOptions[index] = e.target.value;
-                    setQuestionForm({ ...questionForm, options: newOptions });
+                    setQuestionForm({
+                      ...questionForm,
+                      options: newOptions,
+                      correct_answer: questionForm.selectedOptionIndex === index
+                        ? e.target.value
+                        : questionForm.correct_answer,
+                    });
                   }}
                   className="flex-1 rounded-xl border-2 border-gray-200 px-4 py-2.5 focus:border-blue-500 focus:outline-none transition"
                 />
                 <input
                   type="radio"
                   name="correctOption"
-                  checked={questionForm.correct_answer === (questionForm.options?.[index] || '')}
-                  onChange={() => setQuestionForm({ ...questionForm, correct_answer: questionForm.options?.[index] || '' })}
+                  checked={questionForm.selectedOptionIndex === index}
+                  disabled={!questionForm.options?.[index]?.trim()}
+                  onChange={() => setQuestionForm({
+                    ...questionForm,
+                    selectedOptionIndex: index,
+                    correct_answer: questionForm.options?.[index] || '',
+                  })}
                   className="w-5 h-5 text-blue-600"
                 />
                 <span className="text-xs text-gray-500">Correct</span>
@@ -959,13 +993,14 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                 />
               </div>
               <div>
-                <label className="block text-sm font-bold text-gray-700 mb-2">Time Limit (seconds)</label>
+                <label className="block text-sm font-bold text-gray-700 mb-2">Time Limit (minutes)</label>
                 <input
                   type="number"
                   min="1"
-                  value={settings.time_limit_seconds}
-                  onChange={(e) => set('time_limit_seconds', e.target.value)}
-                  placeholder="e.g. 300"
+                  step="0.01"
+                  value={settings.time_limit_minutes}
+                  onChange={(e) => set('time_limit_minutes', e.target.value)}
+                  placeholder="e.g. 5"
                   className="w-full rounded-2xl border-2 border-gray-200 px-4 py-3 focus:border-blue-500 focus:outline-none transition"
                 />
               </div>
@@ -1096,7 +1131,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
               <div className="space-y-3">
                 {questions.map((q, index) => {
                   const opts = optionsList(q);
-                  const parseMatchingPairs = parseMatchingPairs(q);
+                  const matchingPairs = parseMatchingPairs(q);
                   return (
                     <div key={q.id} className="bg-white rounded-2xl p-5 shadow-md border-2 border-gray-100 hover:border-blue-200 transition">
                       <div className="flex items-start justify-between gap-4">
@@ -1114,9 +1149,9 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                           </div>
                           <p className="text-lg font-bold text-gray-800 mb-3">{q.question_text}</p>
 
-                          {q.question_type === 'matching' && parseMatchingPairs(q).length > 0 ? (
+                          {q.question_type === 'matching' && matchingPairs.length > 0 ? (
                             (() => {
-                              const matchingData = parseMatchingPairs(q);
+                              const matchingData = matchingPairs;
                               if (matchingData.questions && matchingData.answers) {
                                 // New format
                                 return (
@@ -1257,7 +1292,7 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
 
             <div className="grid gap-4 sm:grid-cols-2">
               {/* Question Text - Hide for matching type */}
-              {questionForm.question_type !== 'matching' && (
+              {questionForm.question_type !== 'matching' && questionForm.question_type !== 'mcq' && (
                 <div className="sm:col-span-2">
                   <label className="block text-sm font-bold text-gray-700 mb-2">Question Text *</label>
                   <textarea
@@ -1281,10 +1316,25 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                   className="w-full rounded-2xl border-2 border-gray-200 px-4 py-3 focus:border-blue-500 focus:outline-none transition"
                 />
               </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-2">Learning skill (optional)</label>
+                <select
+                  value={questionForm.curriculum_objective_id || ''}
+                  onChange={(e) => setQuestionForm((f) => ({ ...f, curriculum_objective_id: e.target.value }))}
+                  className="w-full rounded-2xl border-2 border-gray-200 px-4 py-3 focus:border-blue-500 focus:outline-none transition"
+                >
+                  <option value="">No skill selected</option>
+                  {curriculumObjectives.map((objective) => (
+                    <option key={objective.id} value={objective.id}>
+                      {objective.subject_name} · {objective.grade_level_name} · {objective.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
               {questionOptionsField()}
               {questionMediaField()}
               {/* Correct Answer - Hide for matching type */}
-              {questionForm.question_type !== 'matching' && (
+              {questionForm.question_type !== 'matching' && questionForm.question_type !== 'mcq' && (
                 <div className="sm:col-span-2">
                   <label className="block text-sm font-bold text-gray-700 mb-2">Correct Answer *</label>
                   {questionForm.question_type === 'true_false' ? (
@@ -1326,7 +1376,11 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
                   busy || 
                   (questionForm.question_type === 'matching' 
                     ? !questionForm.parseMatchingPairs || questionForm.parseMatchingPairs.filter(p => p.question && p.answer).length < 2
-                    : !questionForm.question_text || !questionForm.correct_answer
+                    : !questionForm.question_text || (
+                      questionForm.question_type === 'mcq'
+                        ? questionForm.selectedOptionIndex === null || !questionForm.options?.[questionForm.selectedOptionIndex]?.trim()
+                        : !questionForm.correct_answer
+                    )
                   )
                 }
                 className="flex items-center gap-2 px-8 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-black text-lg rounded-2xl shadow-lg hover:shadow-xl transition transform hover:scale-[1.02] disabled:opacity-50"
