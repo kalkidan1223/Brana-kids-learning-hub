@@ -2,6 +2,18 @@
 -- explicitly recorded grades. Run during a maintenance window with a DB backup.
 BEGIN;
 
+-- Some deployed tables have this trigger but no updated_at column. Keep the
+-- timestamp behavior where the column exists without failing those updates.
+CREATE OR REPLACE FUNCTION update_updated_at_column()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF to_jsonb(NEW) ? 'updated_at' THEN
+        NEW := jsonb_populate_record(NEW, jsonb_build_object('updated_at', now()));
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
 INSERT INTO grade_levels (code, name, level_type, sequence_order) VALUES
     ('KG1', 'Kindergarten 1', 'kindergarten', 1),
     ('KG2', 'Kindergarten 2', 'kindergarten', 2),
