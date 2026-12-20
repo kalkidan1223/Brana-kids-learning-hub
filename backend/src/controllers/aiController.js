@@ -61,17 +61,29 @@ async function listRecommendations(req, res, next) {
     if (!(await assertCanViewStudent(req, res, studentId))) return;
 
     const result = await query(
-      `SELECT r.*, l.title AS lesson_title, l.estimated_duration_minutes,
-              c.title AS course_title, s.name AS subject_name,
+      `SELECT r.id, r.lesson_id, r.recommendation_type, r.reason, r.status, r.generated_at,
+              COALESCE(l.title, r.suggested_content->>'title') AS lesson_title,
+              l.estimated_duration_minutes, c.title AS course_title, s.name AS subject_name,
+              co.title AS topic_name, r.recommendation_scope, r.suggested_content,
               gl.name AS grade_level_name
        FROM ai_recommendations r
        LEFT JOIN lessons l ON l.id = r.lesson_id
-       LEFT JOIN courses c ON c.id = l.course_id
+       LEFT JOIN courses c ON c.id = COALESCE(l.course_id, r.course_id)
        LEFT JOIN subjects s ON s.id = c.subject_id
        LEFT JOIN grade_levels gl ON gl.id = c.grade_level_id
+       LEFT JOIN curriculum_objectives co ON co.id = r.topic_id
        WHERE r.student_id = $1
+         AND ($2::boolean = FALSE OR r.status IN ('approved', 'started', 'completed'))
+         AND ($3::text <> 'instructor' OR EXISTS (
+           SELECT 1 FROM courses assigned_course
+           JOIN instructors assigned_instructor ON assigned_instructor.user_id = $4
+           LEFT JOIN instructor_assignments ia ON ia.course_id = assigned_course.id
+             AND ia.instructor_id = assigned_instructor.id AND ia.status = 'active'
+           WHERE assigned_course.id = COALESCE(l.course_id, r.course_id)
+             AND (assigned_course.instructor_id = assigned_instructor.id OR ia.id IS NOT NULL)
+         ))
        ORDER BY r.generated_at DESC LIMIT 20`,
-      [studentId]
+      [studentId, ['student', 'parent'].includes(req.user.role), req.user.role, req.user.id]
     );
     res.json({ recommendations: result.rows });
   } catch (err) {

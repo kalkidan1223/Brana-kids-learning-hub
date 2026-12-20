@@ -5,6 +5,7 @@ const { rateLimit } = require('../middleware/rateLimit');
 const ctrl = require('../controllers/instructorController');
 const accountController = require('../controllers/accountController');
 const questionCtrl = require('../controllers/studentQuestionsController');
+const recommendationCtrl = require('../controllers/instructorRecommendationController');
 
 const router = express.Router();
 
@@ -37,6 +38,9 @@ router.get('/quizzes', guard, ctrl.listQuizzes);
 // ── Student Progress & Submissions ────────────────────────────────────────
 router.get('/progress', guard, ctrl.getStudentProgress);
 router.get('/submissions', guard, ctrl.listSubmissions);
+router.get('/ai-recommendations/review', guard, recommendationCtrl.listReviewQueue);
+router.post('/ai-recommendations/analyze-class/:courseId', guard, recommendationCtrl.analyzeClass);
+router.post('/ai-recommendations/:recommendationId/review', guard, recommendationCtrl.reviewRecommendation);
 
 // ── Notifications ──────────────────────────────────────────────────────────
 router.get('/notifications', guard, ctrl.getNotifications);

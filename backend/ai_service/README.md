@@ -92,6 +92,51 @@ The training unit tests use only in-memory development fixtures to verify that
 features are built from earlier attempts and student IDs are excluded from
 predictive features. They do not write to PostgreSQL or report model metrics.
 
+## Synthetic development data
+
+Generate a repeatable, isolated train/test dataset from currently published
+activities that the Node server's real activity grader can score:
+
+```powershell
+node generate_synthetic_data.js
+```
+
+The generator reads curriculum definitions from PostgreSQL and writes only CSV
+files under `data/`; it never inserts student, parent, attempt, or progress rows
+into the application database. It creates synthetic IDs rather than names or
+login accounts. Default output is 500 synthetic profiles with 10 activity
+attempts each, split by learner into 400 training profiles and 100 held-out
+test profiles. Use `SYNTHETIC_STUDENTS`,
+`SYNTHETIC_ATTEMPTS_PER_STUDENT`, `SYNTHETIC_TRAIN_FRACTION`, and
+`SYNTHETIC_SEED` to change the repeatable development sample.
+
+Only active, published activities with valid content that the existing server
+grader can score are used. The current local curriculum produces 5,000 activity
+attempts from two gradeable activities in KG1 English. It has no active quizzes
+and no skill tags, so the generator correctly produces zero quiz attempts and
+zero topic-labeled examples rather than inventing questions or objectives.
+The profile and response CSVs are for development inspection; `*_train_events.csv`
+and `*_test_events.csv` use the feature-input columns accepted by
+`train_model.py`. All generated CSVs are ignored by Git.
+
+To run an explicit synthetic experiment, first install the AI service
+requirements, then point training and held-out evaluation at their separate
+files and select an isolated artifact path:
+
+```powershell
+$env:ML_TRAINING_DATA = "data/synthetic_train_events.csv"
+$env:ML_TEST_DATA = "data/synthetic_test_events.csv"
+$env:ML_MODEL_PATH = "models/student_struggle_synthetic.joblib"
+$env:ALLOW_SYNTHETIC_MODEL_TRAINING = "1"
+python train_model.py
+```
+
+Synthetic training requires both the explicit opt-in and a separate held-out
+synthetic learner set. It rejects mixed real/synthetic files and refuses to
+write to the production artifact path. These experiments test the pipeline;
+their metrics must not be presented as real-world recommendation accuracy or
+used by the child portal as a production model.
+
 After a successful training run, start inference separately:
 
 ```powershell

@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import ThemeToggle from './ThemeToggle';
 import AccountMenu from './AccountMenu';
 import ParentPinPrompt from './ParentPinPrompt';
-import axiosClient, { setActiveChildId, getActiveChildId } from '../api/axiosClient';
+import axiosClient, { setActiveChildId } from '../api/axiosClient';
 import { useEffect, useState } from 'react';
 import { pickVoice, readVoicePreference, writeVoicePreference } from '../hooks/useVoiceGuide';
 
@@ -86,7 +86,6 @@ export default function ChildLayout() {
   const navigate = useNavigate();
   const [unreadCount, setUnreadCount] = useState(0);
   const [child, setChild] = useState(null);
-  const [siblingChildren, setSiblingChildren] = useState([]);
   const [soundEnabled, setSoundEnabled] = useState(readVoicePreference);
   const [headerVisible, setHeaderVisible] = useState(true);
   const [parentPinAction, setParentPinAction] = useState('');
@@ -139,9 +138,6 @@ export default function ChildLayout() {
       const res = await axiosClient.get('/child/profile');
       if (res.data?.child) {
         setChild(res.data.child);
-        if (res.data.available_children) {
-          setSiblingChildren(res.data.available_children);
-        }
         if (user?.role === 'parent' && res.data.child.id) {
           setActiveChildId(res.data.child.id);
         }
@@ -158,14 +154,6 @@ export default function ChildLayout() {
       setUnreadCount(count);
     } catch (e) {
       setUnreadCount(0);
-    }
-  };
-
-  const handleSwitchChild = (e) => {
-    const newChildId = e.target.value;
-    if (newChildId) {
-      setActiveChildId(newChildId);
-      window.location.reload();
     }
   };
 
@@ -188,22 +176,6 @@ export default function ChildLayout() {
           </div>
 
           <div className="flex items-center gap-3">
-            {siblingChildren.length > 1 && (
-              <div className="flex items-center gap-1.5 bg-white/20 px-2 py-1 rounded-lg">
-                <span className="text-xs">ልጅ ቀይር:</span>
-                <select
-                  value={child?.id || getActiveChildId() || ''}
-                  onChange={handleSwitchChild}
-                  className="bg-white text-slate-800 text-xs font-semibold rounded px-2 py-1 outline-none cursor-pointer"
-                >
-                  {siblingChildren.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.full_name}{c.grade_level_name ? ` (${c.grade_level_name})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
             <button
               onClick={() => setParentPinAction('return-to-parent')}
               className="bg-white text-purple-900 hover:bg-purple-50 px-3 py-1 rounded-lg text-xs font-bold transition shadow-sm"

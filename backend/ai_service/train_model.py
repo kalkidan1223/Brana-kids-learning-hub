@@ -23,6 +23,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_PATH = Path(os.getenv("ML_TRAINING_DATA", APP_DIR / "data" / "training_events.csv"))
+TEST_DATA_PATH = Path(os.getenv("ML_TEST_DATA", "")).resolve() if os.getenv("ML_TEST_DATA") else None
 MODEL_PATH = Path(os.getenv("ML_MODEL_PATH", APP_DIR / "models" / "student_struggle_v1.joblib"))
 try:
     MASTERY_THRESHOLD = float(os.getenv("ML_STRUGGLE_THRESHOLD", "0.60"))
@@ -149,6 +150,34 @@ def main() -> int:
         return 2
 
     events = pd.read_csv(DATA_PATH)
+    if "data_source" in events.columns:
+        sources = events["data_source"].dropna().astype(str).str.strip().str.lower()
+        has_synthetic_data = sources.eq("synthetic").any()
+        if has_synthetic_data and not sources.eq("synthetic").all():
+            print("Not trained: do not mix synthetic and real events in one model dataset.", file=sys.stderr)
+            return 2
+        if has_synthetic_data:
+            production_model_path = (APP_DIR / "models" / "student_struggle_v1.joblib").resolve()
+            if os.getenv("ALLOW_SYNTHETIC_MODEL_TRAINING") != "1":
+                print(
+                    "Not trained: synthetic data is for isolated development experiments. "
+                    "Set ALLOW_SYNTHETIC_MODEL_TRAINING=1 only when you intend an experimental model.",
+                    file=sys.stderr,
+                )
+                return 2
+            if MODEL_PATH.resolve() == production_model_path:
+                print(
+                    "Not trained: synthetic data cannot write to the production model path. "
+                    "Set ML_MODEL_PATH to a separate experimental artifact path.",
+                    file=sys.stderr,
+                )
+                return 2
+            if "synthetic" not in MODEL_PATH.stem.lower():
+                print("Not trained: synthetic experiments must use a model filename containing 'synthetic'.", file=sys.stderr)
+                return 2
+            if TEST_DATA_PATH is None:
+                print("Not trained: synthetic training requires a separate ML_TEST_DATA holdout file.", file=sys.stderr)
+                return 2
     X, y, groups = prepare_examples(events)
     if len(X) < 30 or groups.nunique() < 5 or y.nunique() < 2 or y.value_counts().min() < 5:
         print(
@@ -169,8 +198,52 @@ def main() -> int:
         evaluation,
         key=lambda name: (evaluation[name]["f1"], evaluation[name]["recall"]),
     )
+
+    holdout_evaluation = None
+    holdout_student_count = None
+    if TEST_DATA_PATH:
+        if not TEST_DATA_PATH.is_file():
+            print(f"Not trained: held-out test data file not found at {TEST_DATA_PATH}", file=sys.stderr)
+            return 2
+        test_events = pd.read_csv(TEST_DATA_PATH)
+        train_has_synthetic = (
+            "data_source" in events.columns and
+            events["data_source"].astype(str).str.strip().str.lower().eq("synthetic").any()
+        )
+        test_has_synthetic = (
+            "data_source" in test_events.columns and
+            test_events["data_source"].astype(str).str.strip().str.lower().eq("synthetic").any()
+        )
+        if train_has_synthetic:
+            test_sources = test_events.get("data_source", pd.Series(dtype=str)).dropna().astype(str).str.strip().str.lower()
+            if test_sources.empty or not test_sources.eq("synthetic").all():
+                print("Not trained: synthetic training requires a synthetic-only holdout dataset.", file=sys.stderr)
+                return 2
+        elif test_has_synthetic:
+            print("Not trained: real and synthetic datasets cannot be mixed across training and holdout.", file=sys.stderr)
+            return 2
+        X_test, y_test, test_groups = prepare_examples(test_events)
+        if X_test.empty or y_test.nunique() < 2:
+            print("Not trained: held-out test data needs examples from both target classes.", file=sys.stderr)
+            return 2
+        overlap = set(groups.astype(str)).intersection(test_groups.astype(str))
+        if overlap:
+            print("Not trained: a student appears in both training and held-out test data.", file=sys.stderr)
+            return 2
+        holdout_student_count = int(test_groups.nunique())
+
     final_pipeline = make_pipeline(selected_name)
     final_pipeline.fit(X, y)
+    if TEST_DATA_PATH:
+        predicted_test = final_pipeline.predict(X_test)
+        holdout_evaluation = {
+            "accuracy": float(accuracy_score(y_test, predicted_test)),
+            "precision": float(precision_score(y_test, predicted_test, zero_division=0)),
+            "recall": float(recall_score(y_test, predicted_test, zero_division=0)),
+            "f1": float(f1_score(y_test, predicted_test, zero_division=0)),
+            "examples": int(len(y_test)),
+            "student_groups": holdout_student_count,
+        }
     trained_at = datetime.now(timezone.utc).isoformat()
     version = "student-struggle-v1-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bundle = {
@@ -186,6 +259,7 @@ def main() -> int:
         "evaluation_metrics": evaluation[selected_name],
         "candidate_evaluation": evaluation,
         "validation": "GroupShuffleSplit by student; reported metrics are means over valid held-out group folds",
+        "external_holdout_evaluation": holdout_evaluation,
     }
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=MODEL_PATH.parent, suffix=".tmp", delete=False) as temp:

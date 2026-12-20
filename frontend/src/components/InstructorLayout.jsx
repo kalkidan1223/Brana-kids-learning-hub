@@ -7,7 +7,7 @@ import {
   MdLogout, MdMenu, MdClose, MdSchool,
   MdHelp, MdChildCare,
   MdAutoStories, MdLibraryBooks, MdExtension, MdQuiz,
-  MdGrading, MdTrendingUp, MdQuestionAnswer
+  MdGrading, MdTrendingUp, MdQuestionAnswer, MdSmartToy
 } from 'react-icons/md';
 import axiosClient from '../api/axiosClient';
 import { resolveFileUrl } from '../utils/fileUrl';
@@ -37,6 +37,7 @@ const NAV_GROUPS = [
       { label: 'Student Progress', to: '/instructor/progress', icon: MdTrendingUp },
       { label: 'Student Questions', to: '/instructor/questions', icon: MdQuestionAnswer },
       { label: 'My Students', to: '/instructor/students', icon: MdPeople },
+      { label: 'AI Recommendations', to: '/instructor/ai-recommendations', icon: MdSmartToy },
     ]
   },
   {

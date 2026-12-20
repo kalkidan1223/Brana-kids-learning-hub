@@ -1128,6 +1128,32 @@ async function submitQuiz(req, res, next) {
       [quizId, child.id, score, totalPoints, JSON.stringify(answers), percentage,
         isPassed, passThreshold, attempt.attempt_number, attempt.id]
     );
+    for (const question of questionsRes.rows) {
+      const given = answers[question.id] ?? answers[String(question.id)] ?? null;
+      const qPoints = Number(question.points) || 1;
+      let earned = 0;
+      if (question.question_type === 'matching') {
+        earned = matchingScore(question, given).fraction * qPoints;
+      } else if (gradeAnswer(question, given)) {
+        earned = qPoints;
+      }
+      await client.query(
+        `INSERT INTO student_assessment_responses (
+           quiz_result_id, student_id, quiz_id, question_id, topic_id,
+           topic_code_snapshot, question_text_snapshot, response,
+           points_earned, maximum_points, is_correct, submitted_at
+         )
+         SELECT $1, $2, $3, qq.id, qq.curriculum_objective_id,
+                co.objective_code, qq.question_text, $5::jsonb,
+                $6, $7, $8, now()
+         FROM quiz_questions qq
+         LEFT JOIN curriculum_objectives co ON co.id = qq.curriculum_objective_id
+         WHERE qq.id = $4 AND qq.quiz_id = $3
+         ON CONFLICT (quiz_result_id, question_id) DO NOTHING`,
+        [resultRes.rows[0].id, child.id, quizId, question.id,
+          JSON.stringify(given), earned, qPoints, earned >= qPoints]
+      );
+    }
     await client.query(
       `UPDATE student_quiz_attempts
        SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,

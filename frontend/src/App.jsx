@@ -43,6 +43,7 @@ import InstructorMaterials from './pages/instructor/InstructorMaterials';
 import InstructorActivities from './pages/instructor/InstructorActivities';
 import InstructorQuizzes from './pages/instructor/InstructorQuizzes';
 import InstructorProgress from './pages/instructor/InstructorProgress';
+import InstructorAIRecommendations from './pages/instructor/InstructorAIRecommendations';
 import InstructorSubmissions from './pages/instructor/InstructorSubmissions';
 import InstructorQuizManage from './pages/instructor/InstructorQuizManage';
 import InstructorQuizEdit from './pages/instructor/InstructorQuizEdit';
@@ -294,6 +295,10 @@ export default function App() {
       <Route
         path="/instructor/dashboard"
         element={<ProtectedRoute roles={['instructor']}><InstructorDashboard /></ProtectedRoute>}
+      />
+      <Route
+        path="/instructor/ai-recommendations"
+        element={<ProtectedRoute roles={['instructor']}><InstructorAIRecommendations /></ProtectedRoute>}
       />
       <Route
         path="/instructor/child-home"

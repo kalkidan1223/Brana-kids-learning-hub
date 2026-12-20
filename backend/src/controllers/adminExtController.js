@@ -194,11 +194,17 @@ async function getAITrainingReadiness(req, res, next) {
       ? configuredThreshold
       : 0.60;
     const result = await query(
-      `WITH all_events AS (
+      `WITH unique_events AS (
+         SELECT DISTINCT ON (e.assessment_type, e.source_record_id) e.*
+         FROM student_assessment_events e
+         WHERE e.source_record_id IS NOT NULL
+         ORDER BY e.assessment_type, e.source_record_id, e.captured_at DESC, e.id DESC
+       ),
+       all_events AS (
          SELECT e.*,
                 COALESCE(e.subject_code_snapshot, s.code) AS subject_code,
                 COALESCE(e.grade_code_snapshot, gl.code) AS grade_code
-         FROM student_assessment_events e
+         FROM unique_events e
          LEFT JOIN courses c ON c.id = e.course_id
          LEFT JOIN subjects s ON s.id = c.subject_id
          LEFT JOIN grade_levels gl ON gl.id = c.grade_level_id
