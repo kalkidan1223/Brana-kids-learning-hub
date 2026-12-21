@@ -55,12 +55,9 @@ export default function ChildQuizTake() {
   // Timer
   const [timeLeft, setTimeLeft] = useState(null);
   const timerRef = useRef(null);
-<<<<<<< HEAD
   const quizRequestInProgressRef = useRef(false);
-=======
   const startAttemptRef = useRef(false);
   const attemptIdRef = useRef(null);
->>>>>>> 9313e8e8ca72f756977d1ee24da9eb442d3a679f
 
   useEffect(() => {
     fetchQuiz();

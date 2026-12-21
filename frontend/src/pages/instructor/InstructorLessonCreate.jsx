@@ -157,8 +157,6 @@ export default function InstructorLessonCreate() {
             <Link to={backTo} className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 hover:underline">
               <MdArrowBack /> Back {courseTitle ? `to ${courseTitle}` : 'to Lessons'}
             </Link>
-<<<<<<< HEAD
-=======
             <button
               type="button"
               onClick={() => setUseGuidedBuilder(false)}
@@ -166,7 +164,6 @@ export default function InstructorLessonCreate() {
             >
               {isEdit ? 'Open Standard Lesson Editor' : 'Switch to Standard Structured Form'}
             </button>
->>>>>>> 9313e8e8ca72f756977d1ee24da9eb442d3a679f
           </div>
           <BasicGuidedLessonBuilder
             initialCourseId={courseId || targetCourseId}
