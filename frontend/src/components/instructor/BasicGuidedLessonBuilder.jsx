@@ -555,6 +555,18 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   const [error, setError] = useState('');
   const [status, setStatus] = useState('active');
   const originalIds = useRef({ materials: [], videos: [], activities: [] });
+  const [materialBlocks, setMaterialBlocks] = useState([]);
+  const [quiz, setQuiz] = useState({
+    title: '', description: '', instructions: '', time_limit_minutes: '',
+    attempt_limit: 1, passing_score: '', max_score: '', shuffle_questions: false,
+    show_result_immediately: true, status: 'active', questions: [],
+  });
+  const [quizDraft, setQuizDraft] = useState({
+    question_text: '', question_type: 'mcq', options: ['', '', '', ''],
+    correct_answer: '', explanation: '', points: 1, media_url: '',
+    pairs: [{ question: '', answer: '' }, { question: '', answer: '' }],
+  });
+  const [editingQuizQuestion, setEditingQuizQuestion] = useState(false);
 
   // ── Step 1: Lesson Info ──────────────────────────────────────────────────
   const [info, setInfo] = useState({
@@ -596,6 +608,103 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   const [sciencePickerOpen, setSciencePickerOpen] = useState(false);
   const [scienceTab, setScienceTab] = useState('colors'); // 'colors', 'animals', 'body', 'nature'
   const [selectedTargetBlockId, setSelectedTargetBlockId] = useState(null);
+
+  useEffect(() => {
+    if (!initialLessonId) return;
+    let cancelled = false;
+    async function loadGuidedLesson() {
+      setLoadingLesson(true);
+      setError('');
+      try {
+        const { data } = await axiosClient.get(`/lessons/${initialLessonId}`);
+        if (cancelled) return;
+        const lesson = data.lesson || {};
+        setInfo((current) => ({
+          ...current,
+          course_id: String(lesson.course_id || initialCourseId || current.course_id || ''),
+          title: lesson.title || '',
+          description: lesson.description || '',
+          learning_objectives: lesson.learning_objectives || '',
+          prerequisites: lesson.prerequisites || '',
+          teacher_notes: lesson.teacher_notes || '',
+          instructions: lesson.instructions || '',
+          estimated_duration_minutes: lesson.estimated_duration_minutes || 15,
+          order_index: lesson.order_index || 0,
+          difficulty_level: lesson.difficulty_level || 'beginner',
+        }));
+        setStatus(lesson.status || 'active');
+
+        const materials = data.materials || [];
+        const videos = data.videos || [];
+        const activities = data.activities || [];
+        originalIds.current = {
+          materials: materials.map((item) => String(item.id)),
+          videos: videos.map((item) => String(item.id)),
+          activities: activities.map((item) => String(item.id)),
+        };
+        const blocks = [];
+        const files = [];
+        for (const material of materials) {
+          const metadata = material.metadata || {};
+          const kind = metadata.type === 'learning_card' ? (metadata.card_type === 'sentence' ? 'sentence' : 'card')
+            : metadata.type === 'text_block' ? 'text'
+            : metadata.type === 'audio_block' ? 'audio'
+            : metadata.type === 'image_block' ? 'image' : null;
+          if (kind) {
+            blocks.push({
+              id: `material-${material.id}`, material_id: material.id, block_type: kind,
+              title: material.title || '', description: material.description || '',
+              symbol: metadata.symbol || '', word: metadata.word || '', translation: metadata.translation || '',
+              audio_url: metadata.audio_url || (kind === 'audio' ? material.file_url : ''),
+              sentence: metadata.sentence || '', content: material.content || '',
+              transcript: material.content || '', file_url: material.file_url || '', caption: material.description || '',
+            });
+          } else {
+            files.push({ id: String(material.id), material_id: material.id, title: material.title || '',
+              description: material.description || '', type: material.type || 'pdf', file_url: material.file_url || '' });
+          }
+        }
+        for (const video of videos) {
+          blocks.push({ id: `video-${video.id}`, video_id: video.id, block_type: 'video',
+            title: video.title || '', video_url: video.video_url || '', instructions: video.description || '' });
+        }
+        setContentBlocks(blocks);
+        setMaterialBlocks(files);
+        setPracticeBlocks(activities.map((activity) => ({
+          id: `activity-${activity.id}`, activity_id: activity.id, title: activity.title || '',
+          activity_type: activity.activity_type, instructions: activity.instructions || '',
+          ...(activity.activity_config || {}), original_config: activity.activity_config || {},
+        })));
+
+        const quizSummary = (data.quizzes || [])[0];
+        if (quizSummary) {
+          const { data: quizData } = await axiosClient.get(`/quizzes/${quizSummary.id}`);
+          if (cancelled) return;
+          const savedQuiz = quizData.quiz || quizSummary;
+          setQuiz({
+            id: savedQuiz.id,
+            title: savedQuiz.title || '', description: savedQuiz.description || '', instructions: savedQuiz.instructions || '',
+            time_limit_minutes: savedQuiz.time_limit_seconds ? Math.ceil(savedQuiz.time_limit_seconds / 60) : '',
+            attempt_limit: savedQuiz.attempt_limit || 1, passing_score: savedQuiz.passing_score ?? '',
+            max_score: savedQuiz.max_score ?? '', shuffle_questions: Boolean(savedQuiz.shuffle_questions),
+            show_result_immediately: savedQuiz.show_result_immediately !== false, status: savedQuiz.status || 'active',
+            questions: (quizData.questions || []).map((question) => ({
+              ...question,
+              options: Array.isArray(question.options) ? question.options : ['', '', '', ''],
+              pairs: question.options?.pairs || [{ question: '', answer: '' }, { question: '', answer: '' }],
+              media_url: question.question_config?.media_url || '',
+            })),
+          });
+        }
+      } catch (loadError) {
+        if (!cancelled) setError(loadError.response?.data?.error || 'Could not load this lesson for editing. Please try again.');
+      } finally {
+        if (!cancelled) setLoadingLesson(false);
+      }
+    }
+    loadGuidedLesson();
+    return () => { cancelled = true; };
+  }, [initialLessonId, initialCourseId]);
 
   const selectedCourse = courses.find((c) => String(c.course_id) === String(info.course_id));
 
@@ -1320,7 +1429,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
       }
 
       if (quiz.title.trim() && quiz.questions.length > 0) {
-        const { data: quizData } = await axiosClient.post(`/lessons/${lesson.id}/quizzes`, {
+        const quizPayload = {
           title: quiz.title.trim(),
           description: quiz.description.trim() || null,
           instructions: quiz.instructions.trim() || null,
@@ -1331,8 +1440,15 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           shuffle_questions: quiz.shuffle_questions,
           show_result_immediately: quiz.show_result_immediately,
           status: status === 'inactive' ? 'inactive' : quiz.status,
-        });
-        await axiosClient.put(`/quizzes/${quizData.quiz.id}/questions`, {
+        };
+        let quizId = quiz.id;
+        if (quizId) {
+          await axiosClient.put(`/quizzes/${quizId}`, quizPayload);
+        } else {
+          const { data: quizData } = await axiosClient.post(`/lessons/${lesson.id}/quizzes`, quizPayload);
+          quizId = quizData.quiz.id;
+        }
+        await axiosClient.put(`/quizzes/${quizId}/questions`, {
           questions: quiz.questions.map((q) => ({
             question_text: q.question_text,
             question_type: q.question_type,
