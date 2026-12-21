@@ -56,6 +56,7 @@ export default function ChildQuizTake() {
   const [timeLeft, setTimeLeft] = useState(null);
   const timerRef = useRef(null);
   const quizRequestInProgressRef = useRef(false);
+=======
   const startAttemptRef = useRef(false);
   const attemptIdRef = useRef(null);
 

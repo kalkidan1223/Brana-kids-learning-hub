@@ -1,21 +1,25 @@
 // Applies a numbered migration file once, printing what it did.
 //   node scripts/run-migration.js 024
+//   node scripts/run-migration.js 055_pdf_page_reading_thresholds
 // Exits 0 if the file has already been applied, so it is safe to re-run.
 require('dotenv/config');
 const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 
-const number = process.argv[2];
-if (!number) {
-  console.error('Usage: node scripts/run-migration.js <number>');
+const selector = process.argv[2];
+if (!selector) {
+  console.error('Usage: node scripts/run-migration.js <number|migration-name>');
   process.exit(1);
 }
 
 const dir = path.join(__dirname, '..', 'migrations');
-const files = fs.readdirSync(dir).filter((f) => f.startsWith(`${number}_`));
+const exactFilename = selector.endsWith('.sql') ? selector : `${selector}.sql`;
+const files = fs.readdirSync(dir).filter((f) =>
+  f === exactFilename || f.startsWith(`${selector}_`)
+);
 if (files.length === 0) {
-  console.error(`No migration starting with "${number}_" in ${dir}`);
+  console.error(`No migration matching "${selector}" in ${dir}`);
   process.exit(1);
 }
 if (files.length > 1) {
