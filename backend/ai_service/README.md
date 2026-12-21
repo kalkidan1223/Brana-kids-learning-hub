@@ -169,3 +169,47 @@ installed). The Python service, training pipeline, and unit tests could not be
 executed here. After installing Python and requirements, run the commands
 above; the current one-event export should be rejected without creating a
 model artifact.
+
+# Isolated evidence recommendation endpoint
+
+The Python service also exposes `POST /v2/recommendations/analyze`. It is an
+isolated first-stage recommender: it accepts deidentified learner references,
+graded attempts tagged to a topic, and the caller's list of content. Content is
+considered only when `published` and `accessible` are both true and grade,
+subject, and topic match exactly. It does not read or write the application
+database and does not approve or assign recommendations.
+
+The default policy requires two distinct attempts for an individual finding
+(weighted score below 60%). A class finding requires at least five learners
+with two attempts each, with at least 40% below 60%. Findings have
+`pending_review` status and `approval_required: true`; an instructor must review
+and approve them in a future application integration.
+
+When no matching published content exists, the endpoint may search YouTube if
+`YOUTUBE_DATA_API_KEY` is configured. It requests safe-search, embeddable videos
+and checks that results are public and embeddable. Results are suggestions for
+instructor review only. Without the key, the response reports
+`youtube_search_status: "api_key_not_configured"`. Candidate presence is not
+proof of curriculum fit or child suitability.
+
+Example request (send `X-Internal-Token` using the configured
+`ML_SERVICE_TOKEN`):
+
+```json
+{
+  "students": [{
+    "learner_ref": "opaque-reference",
+    "section": "KG1-A",
+    "attempts": [
+      {"attempt_id":"a1","topic_id":12,"topic_name":"Letter A","subject_code":"ENG","subject_name":"English","grade_code":"KG1","score":2,"maximum_score":10,"assessed_at":"2026-12-01T10:00:00Z"},
+      {"attempt_id":"a2","topic_id":12,"topic_name":"Letter A","subject_code":"ENG","subject_name":"English","grade_code":"KG1","score":3,"maximum_score":10,"assessed_at":"2026-12-03T10:00:00Z"}
+    ]
+  }],
+  "content": [],
+  "include_youtube": true
+}
+```
+
+Run the isolated service from this folder with `uvicorn app:app --port 8001`.
+The legacy Node application is not connected to this endpoint in this stage.
+

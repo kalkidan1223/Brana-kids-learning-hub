@@ -38,6 +38,33 @@ async function availableModelVersion() {
   }
 }
 
+async function findPythonVideoCandidates(gradeCode, subjectName, topicName) {
+  const baseUrl = process.env.ML_SERVICE_URL;
+  const token = process.env.ML_SERVICE_TOKEN;
+  if (!baseUrl || !token) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${baseUrl.replace(/\/$/, '')}/v2/recommendations/youtube-candidates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': token },
+      body: JSON.stringify({ grade_code: gradeCode, subject_name: subjectName, topic_name: topicName }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return [];
+    const result = await response.json();
+    return (Array.isArray(result.candidates) ? result.candidates : []).filter(video =>
+      video.verified_public === true && video.verified_embeddable === true &&
+      /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]+$/.test(video.url || '')
+    ).slice(0, 3);
+  } catch (error) {
+    console.warn(`Python video recommendations unavailable: ${error.message}`);
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function latestLearningAt(studentId) {
   const result = await query(
     `SELECT NULLIF(GREATEST(
@@ -489,11 +516,17 @@ async function getOrCreateRecommendation(student) {
     } else {
       candidateLessons = [];
       const grade = await query('SELECT name, code FROM grade_levels WHERE id = $1', [student.grade_level_id]);
+      const videos = await findPythonVideoCandidates(
+        grade.rows[0]?.code || 'assigned grade',
+        weakestSkill.subject_name || 'the assigned subject',
+        weakestSkill.topic_name
+      );
       supplementaryContent = await suggestSupplementaryContent({
         grade: grade.rows[0]?.name || grade.rows[0]?.code || 'the assigned grade',
         subject: weakestSkill.subject_name || 'the assigned subject',
         topic: weakestSkill.topic_name,
       });
+      if (videos.length) supplementaryContent = { ...(supplementaryContent || {}), verified_videos: videos };
       basis = 'weak_area';
       type = 'revision';
       targetTopicName = weakestSkill.topic_name;
@@ -540,10 +573,12 @@ async function getOrCreateRecommendation(student) {
     }
   }
 
-  const ruleBasedAssessmentRecommendation = basis === 'weak_area' || basis === 'challenge';
-  const mlRecommendation = ruleBasedAssessmentRecommendation
-    ? null
-    : await rankWithMlService(student, performance, candidateLessons);
+  // Keep the evidence-derived eligible lesson set (including a tagged weak
+  // topic) and let Python rank those candidates whenever its model is online.
+  // The rule result remains the fallback if Python is unavailable.
+  const mlRecommendation = candidateLessons.length
+    ? await rankWithMlService(student, performance, candidateLessons)
+    : null;
   const lesson = mlRecommendation?.lesson || candidateLessons[0] || null;
   if (mlRecommendation?.lesson) {
     recommendationSource = 'sklearn_model';
