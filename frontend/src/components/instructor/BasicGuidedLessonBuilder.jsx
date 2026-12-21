@@ -7,7 +7,7 @@ import {
   MdMic, MdStop, MdPlayArrow, MdPause, MdVolumeUp,
 } from 'react-icons/md';
 import axiosClient from '../../api/axiosClient';
-import { resolveFileUrl } from '../../utils/fileUrl';
+import { resolveFileUrl, typeFromFileName } from '../../utils/fileUrl';
 import BasicChildLessonExperience from '../child/BasicChildLessonExperience';
 import { FIDEL_FAMILIES, ENGLISH_ALPHABET, findFidelFamily } from '../../utils/fidelData';
 import {
@@ -77,7 +77,7 @@ function UploadButton({ onUploaded, accept = 'audio/*,image/*,.pdf,.mp4,.mov', l
       const { data } = await axiosClient.post('/uploads/file', form, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
-      onUploaded(data.url || data.file_url || data.path || '');
+      onUploaded(data.url || data.file_url || data.path || '', data);
     } catch (err) {
       alert(err.response?.data?.error || 'Upload failed. Try again.');
     } finally {
@@ -586,6 +586,16 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
   // ── Step 4: Activities and Practice ─────────────────────────────────────
   const [practiceBlocks, setPracticeBlocks] = useState([]);
+  const [curriculumObjectives, setCurriculumObjectives] = useState([]);
+  const [materialBlocks, setMaterialBlocks] = useState([]);
+  const [quiz, setQuiz] = useState({
+    title: '', description: '', instructions: '', time_limit_minutes: '',
+    attempt_limit: '1', passing_score: '', max_score: '',
+    shuffle_questions: false, show_result_immediately: true, status: 'active', questions: [],
+  });
+  const [quizDraft, setQuizDraft] = useState({ question_text: '', question_type: 'mcq', options: ['', '', '', ''], correct_answer: '', explanation: '', points: 1, media_url: '', pairs: [{ question: '', answer: '' }, { question: '', answer: '' }] });
+  const [quizPreviewOpen, setQuizPreviewOpen] = useState(false);
+  const [editingQuizQuestion, setEditingQuizQuestion] = useState(false);
 
   // ── Fidel, English, Math & Science Pickers ─────────────────────────────
   const [fidelPickerOpen, setFidelPickerOpen] = useState(false);
@@ -598,6 +608,42 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   const [selectedTargetBlockId, setSelectedTargetBlockId] = useState(null);
 
   const selectedCourse = courses.find((c) => String(c.course_id) === String(info.course_id));
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadCurriculumObjectives() {
+      if (!info.course_id) {
+        setCurriculumObjectives([]);
+        return;
+      }
+
+      try {
+        let course = selectedCourse;
+        if (!course?.grade_level_id || !course?.subject_id) {
+          const { data } = await axiosClient.get(`/instructor/courses/${info.course_id}`);
+          course = data.course;
+        }
+
+        const params = {};
+        if (course?.grade_level_id) params.grade_level_id = course.grade_level_id;
+        if (course?.subject_id) params.subject_id = course.subject_id;
+        const { data } = await axiosClient.get('/curriculum-objectives', { params });
+        if (active) setCurriculumObjectives(data.objectives || []);
+      } catch (err) {
+        console.error('Error fetching curriculum objectives:', err);
+        if (active) {
+          setCurriculumObjectives([]);
+          setError(err.response?.data?.error || 'Could not load curriculum skills. Practice activities can still be added without one.');
+        }
+      }
+    }
+
+    loadCurriculumObjectives();
+    return () => {
+      active = false;
+    };
+  }, [info.course_id]);
 
   const validateLearningContent = () => {
     if (contentBlocks.length === 0) return 'Add at least one learning content block before continuing.';
@@ -2093,7 +2139,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
                   <select value={material.type} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, type: e.target.value } : item))} className="rounded-xl border border-slate-200 p-3 text-sm">
                     {['pdf', 'document', 'presentation', 'image', 'audio', 'video', 'other'].map((type) => <option key={type} value={type}>{type.charAt(0).toUpperCase() + type.slice(1)}</option>)}
                   </select>
-                  <div className="sm:col-span-2"><input value={material.file_url} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: e.target.value } : item))} placeholder="Paste resource URL or upload a file" className="mb-2 w-full rounded-xl border border-slate-200 p-3 text-sm" /><UploadButton accept="*/*" label="Upload File" onUploaded={(url) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: url } : item))} /></div>
+                  <div className="sm:col-span-2"><input value={material.file_url} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: e.target.value } : item))} placeholder="Paste resource URL or upload a file" className="mb-2 w-full rounded-xl border border-slate-200 p-3 text-sm" /><UploadButton accept="*/*" label="Upload File" onUploaded={(url, uploadedFile) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: url, type: typeFromFileName(uploadedFile?.original_name || url) } : item))} /></div>
                   <textarea rows={2} value={material.description} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, description: e.target.value } : item))} placeholder="Description or instructions (optional)" className="rounded-xl border border-slate-200 p-3 text-sm sm:col-span-2" />
                 </div>
               </div>

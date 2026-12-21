@@ -401,6 +401,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
   const listenedRef = useRef(0);
   const lastTimeRef = useRef(0);
   const reportedRef = useRef(0);
+  const progressErrorLoggedRef = useRef(false);
 
   useEffect(() => { fetchMaterial(); }, [resourceId]);
   useEffect(() => { onCompletedRef.current = onCompleted; }, [onCompleted]);
@@ -424,6 +425,7 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
   const report = useCallback(async (payload) => {
     try {
       const { data: res } = await axiosClient.post(`/child/learning/progress/material/${resourceId}`, payload);
+      progressErrorLoggedRef.current = false;
       const p = res.progress || {};
       setReadPages(p.read_pages || []);
       setCompleted(!!p.completed);
@@ -433,7 +435,13 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
       }
       setReaderError('');
     } catch (err) {
-      setReaderError('We could not save this step just now. Please check your connection and try again.');
+      if (!progressErrorLoggedRef.current) {
+        console.error('Failed to save material reading progress:', {
+          status: err.response?.status,
+          message: err.response?.data?.error || err.message,
+        });
+        progressErrorLoggedRef.current = true;
+      }
     }
   }, [resourceId]);
 
@@ -544,10 +552,13 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
           className="mt-4 max-h-[520px] overflow-y-auto rounded-2xl border-2 border-indigo-100 bg-white p-6 text-base font-medium leading-relaxed text-slate-800 whitespace-pre-wrap shadow-sm"
         >{textContent}</div>}
 
-        {type === 'document' || type === 'presentation' ? <div ref={readerRef} className="mt-4 rounded-xl border-2 border-slate-200 bg-white p-6 text-center">
+        {['document', 'presentation', 'other'].includes(type) && <div ref={readerRef} className="mt-4 rounded-xl border-2 border-slate-200 bg-white p-6 text-center">
           <p className="font-bold text-slate-800">{material.title || 'Document'}</p>
-          <p className="mt-2 text-sm text-slate-600">This file cannot be read inside the lesson. Ask your teacher to provide a PDF or text version so your reading progress can be tracked.</p>
-        </div> : null}
+          <p className="mt-2 text-sm text-slate-600">Open or download this file to view it. Reading progress is tracked while this step is open.</p>
+          {fileUrl
+            ? <a href={fileUrl} target="_blank" rel="noreferrer" className="mt-4 inline-flex rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-700">Open or download file</a>
+            : <p className="mt-3 text-sm font-semibold text-amber-800">This file is unavailable. Please ask your teacher for help.</p>}
+        </div>}
 
         {Array.isArray(material.metadata?.cards) && <div className="my-4 grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
           {material.metadata.cards.map((card, index) => <div key={index} className="rounded-2xl border-2 border-amber-200 bg-white p-6 text-center shadow-md">
