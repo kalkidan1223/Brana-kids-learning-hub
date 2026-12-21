@@ -31,9 +31,9 @@ export default function ChildLessonDetail() {
     };
   }, [id]);
 
-  const fetchLessonJourney = async () => {
+  const fetchLessonJourney = async ({ showLoading = true } = {}) => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       
       // Try new learning journey API first
       try {
@@ -80,22 +80,45 @@ export default function ChildLessonDetail() {
           resource_type: 'material',
           resource_id: m.id,
           title: m.title,
+          description: m.description,
           display_order: videos.length + idx,
           is_required: true,
           status: m.is_completed ? 'completed' : 'not_started',
           progress_percentage: m.progress_percentage || 0,
-          is_locked: false
+          is_locked: false,
+          content: {
+            material_type: m.type,
+            file_url: m.file_url,
+            thumbnail_url: m.thumbnail_url,
+            text_content: m.content,
+            metadata: m.metadata,
+          },
         })),
         ...activities.map((a, idx) => ({
           id: `activity-${a.id}`,
           resource_type: 'activity',
           resource_id: a.id,
           title: a.title,
+          description: a.description || a.instructions,
           display_order: videos.length + materials.length + idx,
           is_required: true,
           status: a.is_completed ? 'completed' : 'not_started',
           progress_percentage: 0,
-          is_locked: false
+          is_locked: false,
+          content: {
+            activity_type: a.activity_type,
+            instructions: a.instructions,
+            activity_config: a.activity_config || {},
+            max_score: a.max_score,
+            auto_gradable: a.auto_gradable,
+            submission: a.submission_id ? {
+              id: a.submission_id,
+              status: a.submission_status,
+              score: a.score,
+              submission_text: a.submission_text,
+              submission_url: a.submission_url,
+            } : null,
+          },
         })),
         ...quizzes.map((q, idx) => ({
           id: `quiz-${q.id}`,
@@ -193,8 +216,9 @@ export default function ChildLessonDetail() {
   };
 
   const handleResourceCompleted = () => {
-    // Refresh lesson data to update progress
-    fetchLessonJourney();
+    // Refresh progress in the background so the lesson player stays mounted.
+    // Unmounting it here resets the active step and can send the child back to video.
+    fetchLessonJourney({ showLoading: false });
   };
 
   const handleContinueToNextLesson = () => {
@@ -379,22 +403,6 @@ export default function ChildLessonDetail() {
             </div>
           )}
 
-          {/* Progress Bar - More Colorful */}
-          <div className="bg-white/30 backdrop-blur-md rounded-2xl p-5 border-2 border-white/30 shadow-lg">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-base font-bold">Your Progress</span>
-              <span className="text-2xl sm:text-3xl font-black drop-shadow-md">{progress?.progress_percentage || 0}%</span>
-            </div>
-            <div className="w-full bg-white/30 h-5 rounded-full overflow-hidden border-2 border-white/30">
-              <div
-                className="bg-gradient-to-r from-yellow-400 to-orange-400 h-full rounded-full transition-all duration-700 shadow-inner"
-                style={{ width: `${progress?.progress_percentage || 0}%` }}
-              />
-            </div>
-            <div className="text-sm sm:text-base font-bold mt-3">
-              {progress?.required_resources_completed || 0} of {progress?.total_required_resources || 0} steps completed
-            </div>
-          </div>
         </div>
       </div>
 
@@ -646,11 +654,6 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
                     <span className="text-lg">✓</span> COMPLETE
                   </span>
                 )}
-                {isInProgress && resource.progress_percentage > 0 && (
-                  <span className="bg-gradient-to-r from-purple-500 to-pink-500 text-white text-sm font-black px-5 py-2.5 rounded-full whitespace-nowrap shadow-lg border-2 border-purple-300 animate-pulse">
-                    {resource.progress_percentage}% DONE
-                  </span>
-                )}
                 {isLocked && (
                   <span className="bg-gray-300 text-gray-600 text-sm font-black px-5 py-2.5 rounded-full flex items-center gap-2 whitespace-nowrap border-2 border-gray-400">
                     <span className="text-lg">🔒</span> LOCKED
@@ -658,15 +661,6 @@ function ResourceStep({ resource, index, isCurrent, isFirst, isLast, onCompleted
                 )}
               </div>
 
-              {/* Progress Bar for in-progress resources - More Colorful */}
-              {isInProgress && resource.progress_percentage > 0 && (
-                <div className="w-full bg-purple-100 h-4 rounded-full overflow-hidden mt-4 border-2 border-purple-200">
-                  <div
-                    className="bg-gradient-to-r from-purple-500 to-pink-500 h-full rounded-full transition-all duration-500 shadow-inner"
-                    style={{ width: `${resource.progress_percentage}%` }}
-                  />
-                </div>
-              )}
             </div>
           </div>
 

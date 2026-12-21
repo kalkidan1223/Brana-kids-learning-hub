@@ -12,10 +12,40 @@ const REPORT_TYPES = [
   { value: 'registration_summary', label: 'Registration Summary', color: 'bg-rose-500', desc: 'New parents, students, approvals' },
 ];
 
+function normalizeReportRows(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data.rows)) return data.rows;
+  if (typeof data !== 'object') return [{ value: data }];
+
+  const arrayEntries = Object.entries(data).filter(([, value]) => Array.isArray(value));
+  if (arrayEntries.length === 1 && Object.keys(data).length === 1) {
+    return arrayEntries[0][1];
+  }
+
+  const combined = [];
+  for (const [section, value] of Object.entries(data)) {
+    if (Array.isArray(value)) {
+      for (const row of value) {
+        combined.push(typeof row === 'object' && row !== null ? { section, ...row } : { section, value: row });
+      }
+    } else if (value && typeof value === 'object') {
+      combined.push({ section, ...value });
+    } else {
+      combined.push({ section, value });
+    }
+  }
+  return combined;
+}
+
 function downloadCSV(data, filename) {
-  if (!data || data.length === 0) return;
-  const keys = Object.keys(data[0]);
-  const rows = [keys.join(','), ...data.map(row => keys.map(k => JSON.stringify(row[k] ?? '')).join(','))];
+  if (!data || data.length === 0) return false;
+  const keys = Array.from(new Set(data.flatMap(row => Object.keys(row || {}))));
+  if (keys.length === 0) return false;
+  const rows = [
+    keys.join(','),
+    ...data.map(row => keys.map(k => JSON.stringify(row?.[k] ?? '')).join(',')),
+  ];
   const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -23,6 +53,7 @@ function downloadCSV(data, filename) {
   a.download = `${filename}.csv`;
   a.click();
   URL.revokeObjectURL(url);
+  return true;
 }
 
 function ReportCard({ type, onGenerate, generating }) {
@@ -94,9 +125,11 @@ export default function AdminReports() {
   }
 
   function handleExportCSV(report) {
-    const data = report.data;
-    const rows = Array.isArray(data) ? data : (data?.rows || [data]);
-    downloadCSV(rows, `${report.report_type}_${new Date(report.created_at).toISOString().split('T')[0]}`);
+    const rows = normalizeReportRows(report.data);
+    const exported = downloadCSV(rows, `${report.report_type}_${new Date(report.created_at).toISOString().split('T')[0]}`);
+    if (!exported) {
+      setError('This report has no rows to export.');
+    }
   }
 
   return (

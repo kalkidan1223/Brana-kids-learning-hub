@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import joblib
 import pandas as pd
@@ -14,8 +16,29 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+from recommendation_engine import AnalyzeRequest, analyze_evidence
 
 APP_DIR = Path(__file__).resolve().parent
+BACKEND_ENV_PATH = APP_DIR.parent / ".env"
+
+
+def load_backend_env() -> None:
+    """Load missing service settings from backend/.env without overriding shell env."""
+    if not BACKEND_ENV_PATH.is_file():
+        return
+    for raw_line in BACKEND_ENV_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name, value = name.strip(), value.strip()
+        if name in {"ML_SERVICE_TOKEN", "ML_MODEL_PATH", "YOUTUBE_DATA_API_KEY"}:
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            os.environ.setdefault(name, value)
+
+
+load_backend_env()
 MODEL_PATH = Path(os.getenv("ML_MODEL_PATH", APP_DIR / "models" / "student_struggle_v1.joblib"))
 FEATURE_COLUMNS = [
     "grade_code",
@@ -62,6 +85,12 @@ class EligibleLesson(BaseModel):
 class RecommendationRequest(BaseModel):
     performance_history: list[SubjectHistory] = Field(default_factory=list)
     eligible_lessons: list[EligibleLesson] = Field(default_factory=list, max_length=500)
+
+
+class YouTubeSearchRequest(BaseModel):
+    grade_code: str = Field(min_length=1, max_length=60)
+    subject_name: str = Field(min_length=1, max_length=160)
+    topic_name: str = Field(min_length=1, max_length=200)
 
 
 def require_internal_token(x_internal_token: str | None = Header(default=None)) -> None:
@@ -221,3 +250,80 @@ def predict_and_recommend(payload: RecommendationRequest) -> dict[str, Any]:
         "predictions": predictions,
         "ranked_lessons": ranked,
     }
+
+
+def search_youtube_candidates(query: str, api_key: str, limit: int = 3) -> list[dict[str, Any]]:
+    """Return only public, embeddable YouTube videos for an instructor to review."""
+    def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
+        request_url = f"{url}?{urlencode(params)}"
+        with urlopen(request_url, timeout=8) as response:
+            import json
+            return json.loads(response.read().decode("utf-8"))
+
+    found = get_json("https://www.googleapis.com/youtube/v3/search", {
+        "part": "snippet", "type": "video", "q": query,
+        "maxResults": min(max(limit, 1), 5), "safeSearch": "strict",
+        "videoEmbeddable": "true", "key": api_key,
+    }).get("items", [])
+    ids = [item.get("id", {}).get("videoId") for item in found]
+    ids = [video_id for video_id in ids if video_id]
+    if not ids:
+        return []
+    verified = get_json("https://www.googleapis.com/youtube/v3/videos", {
+        "part": "status,snippet", "id": ",".join(ids), "key": api_key,
+    }).get("items", [])
+    output = []
+    for item in verified:
+        status = item.get("status", {})
+        snippet = item.get("snippet", {})
+        video_id = item.get("id")
+        if status.get("privacyStatus") != "public" or not status.get("embeddable") or not video_id:
+            continue
+        output.append({
+            "video_id": video_id,
+            "title": snippet.get("title", "YouTube learning video"),
+            "description": snippet.get("description", "")[:1000],
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+            "channel_title": snippet.get("channelTitle"),
+            "source": "youtube_data_api",
+            "verified_public": True,
+            "verified_embeddable": True,
+            "status": "pending_review",
+            "approval_required": True,
+        })
+    return output
+
+
+@app.post("/v2/recommendations/youtube-candidates", dependencies=[Depends(require_internal_token)])
+def youtube_candidates(payload: YouTubeSearchRequest) -> dict[str, Any]:
+    api_key = os.getenv("YOUTUBE_DATA_API_KEY", "")
+    if not api_key:
+        return {"status": "api_key_not_configured", "candidates": []}
+    query = f"{payload.topic_name} {payload.subject_name} grade {payload.grade_code} educational lesson for children"
+    try:
+        return {"status": "ok", "candidates": search_youtube_candidates(query, api_key)}
+    except Exception:
+        return {"status": "temporarily_unavailable", "candidates": []}
+
+
+@app.post("/v2/recommendations/analyze", dependencies=[Depends(require_internal_token)])
+def analyze_recommendations(payload: AnalyzeRequest) -> dict[str, Any]:
+    """Analyze deidentified evidence and propose content for instructor approval."""
+    result = analyze_evidence(payload)
+    api_key = os.getenv("YOUTUBE_DATA_API_KEY", "")
+    missing_content = [item for item in result["individual_recommendations"] if not item["matching_content"]]
+    if payload.include_youtube and api_key:
+        for item in missing_content:
+            topic = item["topic"]
+            query = f"{topic['topic_name']} {topic['subject_name']} grade {topic['grade_code']} educational lesson"
+            try:
+                item["youtube_candidates"] = search_youtube_candidates(query, api_key)
+            except Exception:
+                # External search is optional; never fail student evidence analysis.
+                item["youtube_candidates"] = []
+                item["youtube_search_status"] = "temporarily_unavailable"
+    elif payload.include_youtube:
+        for item in missing_content:
+            item["youtube_candidates"] = []
+            item["youtube_search_status"] = "api_key_not_configured"
+    return result

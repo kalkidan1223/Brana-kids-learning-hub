@@ -52,6 +52,18 @@ async function assertQuizOwnership(req, res, quizId) {
   return quiz;
 }
 
+async function isObjectiveInQuizScope(quiz, objectiveId) {
+  if (objectiveId === null || objectiveId === undefined || objectiveId === '') return true;
+  const result = await query(
+    `SELECT 1 FROM curriculum_objectives co
+     JOIN courses c ON c.id = $2
+     WHERE co.id = $1 AND co.grade_level_id = c.grade_level_id
+       AND co.subject_id = c.subject_id AND co.is_active = TRUE`,
+    [objectiveId, quiz.course_id]
+  );
+  return result.rowCount > 0;
+}
+
 // ----------------------------------------------------------------------------
 // POST /api/lessons/:lessonId/quizzes  (owning instructor or admin)
 // ----------------------------------------------------------------------------
@@ -166,7 +178,7 @@ async function getQuiz(req, res, next) {
       : 'id, quiz_id, question_text, question_type, options, points, order_index, question_config';
 
     const questionsResult = await query(
-      `SELECT ${columns} FROM quiz_questions WHERE quiz_id = $1 ORDER BY order_index`,
+      `SELECT ${columns} FROM quiz_questions WHERE quiz_id = $1 AND is_active = TRUE ORDER BY order_index`,
       [id]
     );
 
@@ -285,7 +297,7 @@ async function addQuestion(req, res, next) {
     const quiz = await assertQuizOwnership(req, res, req.params.id);
     if (!quiz) return;
 
-    const { question_text, question_type, options, correct_answer, points, explanation, question_config } = req.body;
+    const { question_text, question_type, options, correct_answer, points, explanation, question_config, curriculum_objective_id } = req.body;
     const VALID_TYPES = ['mcq', 'true_false', 'fill_in_the_blank', 'matching', 'short_answer', 'picture', 'audio'];
 
     if (!question_text || !VALID_TYPES.includes(question_type) || !correct_answer) {
@@ -307,16 +319,26 @@ async function addQuestion(req, res, next) {
     if (!Number.isFinite(Number(points)) || Number(points) <= 0) {
       return res.status(400).json({ error: 'points must be a positive number' });
     }
+    if (!(await isObjectiveInQuizScope(quiz, curriculum_objective_id))) {
+      return res.status(400).json({ error: 'Choose a learning skill from this course’s subject and grade.' });
+    }
+    const activeAttempt = await query(
+      `SELECT 1 FROM student_quiz_attempts WHERE quiz_id = $1 AND status = 'in_progress' LIMIT 1`,
+      [quiz.id]
+    );
+    if (activeAttempt.rows.length) {
+      return res.status(409).json({ error: 'This quiz cannot be edited while a student is taking it. Try again after the attempt is submitted.' });
+    }
 
     const maxOrder = await query(
-      'SELECT COALESCE(MAX(order_index), -1) AS max_order FROM quiz_questions WHERE quiz_id = $1',
+      'SELECT COALESCE(MAX(order_index), -1) AS max_order FROM quiz_questions WHERE quiz_id = $1 AND is_active = TRUE',
       [quiz.id]
     );
 
     const result = await query(
       `INSERT INTO quiz_questions
-         (quiz_id, question_text, question_type, options, correct_answer, points, order_index, explanation, question_config)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (quiz_id, question_text, question_type, options, correct_answer, points, order_index, explanation, question_config, curriculum_objective_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
       [
         quiz.id,
@@ -328,6 +350,7 @@ async function addQuestion(req, res, next) {
         maxOrder.rows[0].max_order + 1,
         explanation || null,
         question_config ? JSON.stringify(question_config) : null,
+        curriculum_objective_id || null,
       ]
     );
 
@@ -369,18 +392,29 @@ async function replaceQuizQuestions(req, res, next) {
       if (!Number.isFinite(Number(q.points)) || Number(q.points) <= 0) {
         return res.status(400).json({ error: `Question ${index + 1}: points must be a positive number` });
       }
+      if (!(await isObjectiveInQuizScope(quiz, q.curriculum_objective_id))) {
+        return res.status(400).json({ error: `Question ${index + 1}: choose a learning skill from this course’s subject and grade.` });
+      }
+    }
+
+    const activeAttempt = await query(
+      `SELECT 1 FROM student_quiz_attempts WHERE quiz_id = $1 AND status = 'in_progress' LIMIT 1`,
+      [quiz.id]
+    );
+    if (activeAttempt.rows.length) {
+      return res.status(409).json({ error: 'This quiz cannot be edited while a student is taking it. Try again after the attempt is submitted.' });
     }
 
     const conn = await pool.connect();
     try {
       await conn.query('BEGIN');
-      await conn.query('DELETE FROM quiz_questions WHERE quiz_id = $1', [quiz.id]);
+      await conn.query('UPDATE quiz_questions SET is_active = FALSE WHERE quiz_id = $1 AND is_active = TRUE', [quiz.id]);
       for (let index = 0; index < questions.length; index += 1) {
         const q = questions[index];
         await conn.query(
           `INSERT INTO quiz_questions
-             (quiz_id, question_text, question_type, options, correct_answer, points, order_index, explanation, question_config)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+             (quiz_id, question_text, question_type, options, correct_answer, points, order_index, explanation, question_config, curriculum_objective_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [
             quiz.id,
             q.question_text,
@@ -391,6 +425,7 @@ async function replaceQuizQuestions(req, res, next) {
             index,
             q.explanation || null,
             q.question_config ? JSON.stringify(q.question_config) : null,
+            q.curriculum_objective_id || null,
           ]
         );
       }
@@ -403,7 +438,7 @@ async function replaceQuizQuestions(req, res, next) {
     }
 
     const result = await query(
-      'SELECT * FROM quiz_questions WHERE quiz_id = $1 ORDER BY order_index',
+      'SELECT * FROM quiz_questions WHERE quiz_id = $1 AND is_active = TRUE ORDER BY order_index',
       [quiz.id]
     );
     res.json({ questions: result.rows });
@@ -439,7 +474,15 @@ async function deleteQuestion(req, res, next) {
       }
     }
 
-    await query('DELETE FROM quiz_questions WHERE id = $1', [id]);
+    const activeAttempt = await query(
+      `SELECT 1 FROM student_quiz_attempts WHERE quiz_id = $1 AND status = 'in_progress' LIMIT 1`,
+      [question.quiz_id]
+    );
+    if (activeAttempt.rows.length) {
+      return res.status(409).json({ error: 'This quiz cannot be edited while a student is taking it. Try again after the attempt is submitted.' });
+    }
+
+    await query('UPDATE quiz_questions SET is_active = FALSE WHERE id = $1', [id]);
     res.status(204).send();
   } catch (err) {
     next(err);
@@ -488,7 +531,7 @@ const { id } = req.params;
     }
 
     const questionsResult = await query(
-      'SELECT id, question_type, options, correct_answer, points FROM quiz_questions WHERE quiz_id = $1',
+      'SELECT id, question_type, options, correct_answer, points FROM quiz_questions WHERE quiz_id = $1 AND is_active = TRUE',
       [id]
     );
     if (questionsResult.rows.length === 0) {

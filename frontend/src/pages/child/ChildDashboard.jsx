@@ -35,11 +35,23 @@ export default function ChildDashboard() {
   const startRecommendation = async (recommendation) => {
     setStartingRecommendationId(recommendation.id);
     setRecommendationNotice('');
+    const resourceWindow = recommendation.lesson_id ? null : window.open('about:blank', '_blank');
     try {
       const { data: result } = await axiosClient.post(`/child/recommendations/${recommendation.id}/start`);
+      if (result.external_url) {
+        if (resourceWindow) {
+          resourceWindow.opener = null;
+          resourceWindow.location.href = result.external_url;
+        } else {
+          window.location.assign(result.external_url);
+        }
+        return;
+      }
+      resourceWindow?.close();
       if (!result.lesson_id) throw new Error('The lesson could not be opened. Please try another learning step.');
       navigate(`/child/lessons/${result.lesson_id}`);
     } catch (err) {
+      resourceWindow?.close();
       if (err.response?.status === 409 && err.response?.data?.code === 'RECOMMENDATION_UNAVAILABLE') {
         setRecommendationNotice(err.response.data.error || 'We found another learning step for you.');
         await fetchDashboard();

@@ -45,6 +45,7 @@ router.delete('/courses/:id', requireAuth, authorize('admin'), adminController.d
 
 // --- Reports ---
 router.get('/reports', requireAuth, authorize('admin'), adminController.listReports);
+router.post('/reports/generate', requireAuth, authorize('admin'), adminExtController.generateReport);
 
 // --- Notifications ---
 router.get('/notifications', requireAuth, authorize('admin'), adminController.listAllNotifications);

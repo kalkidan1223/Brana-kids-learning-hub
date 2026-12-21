@@ -985,7 +985,7 @@ async function getChildQuizzes(req, res, next) {
         qr.total_points,
         qr.submitted_at as completed_at,
         ROUND((qr.score * 100.0 / NULLIF(qr.total_points, 0)))::int as percentage,
-        (SELECT COUNT(*)::int FROM quiz_questions WHERE quiz_id = q.id) as total_questions,
+        (SELECT COUNT(*)::int FROM quiz_questions WHERE quiz_id = q.id AND is_active = TRUE) as total_questions,
         (SELECT COUNT(*)::int FROM quiz_results WHERE quiz_id = q.id AND student_id = $1) as attempt_count
        FROM quizzes q
        JOIN lessons l ON l.id = q.lesson_id

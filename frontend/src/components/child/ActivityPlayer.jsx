@@ -80,7 +80,7 @@ export default function ActivityPlayer({ activity, onComplete }) {
   return (
     <div className="space-y-6">
       <ActivityTypePlayer
-        activity={activity}
+        activity={activityData || activity}
         onSubmit={onComplete}
         fetchSubmission={fetchSubmission}
       />
@@ -108,6 +108,9 @@ function ActivityTypePlayer({ activity, onSubmit }) {
 
   switch (activity_type) {
     case 'drag_and_drop':
+      if (['sentence_building', 'text_arranging'].includes(activity_config?.activity_mode)) {
+        return <SentenceBuildingPlayer activity={activity} config={activity_config} onSubmit={onSubmit} />;
+      }
       return <DragAndDropPlayer activity={activity} config={activity_config} onSubmit={onSubmit} />;
     
     case 'multiple_choice':
@@ -123,6 +126,9 @@ function ActivityTypePlayer({ activity, onSubmit }) {
       return <MatchingPlayer activity={activity} config={activity_config} onSubmit={onSubmit} />;
     
     case 'writing':
+      if (['name_writing', 'guided_writing'].includes(activity_config?.activity_mode)) {
+        return <NameWritingPlayer activity={activity} config={activity_config} onSubmit={onSubmit} />;
+      }
       return <WritingPlayer activity={activity} config={activity_config} onSubmit={onSubmit} />;
     
     case 'drawing':
@@ -158,6 +164,99 @@ function ActivityTypePlayer({ activity, onSubmit }) {
   }
 }
 
+function SentenceBuildingPlayer({ activity, config, onSubmit }) {
+  const arrangeUnit = config?.arrange_unit || 'word';
+  const targetText = String(config?.target_text || config?.sentence || '').trim();
+  const targetItems = arrangeUnit === 'character'
+    ? Array.from(targetText.replace(/\s/g, ''))
+    : targetText.split(/\s+/).filter(Boolean);
+  const [tiles, setTiles] = useState(() => {
+    const shuffled = targetItems.map((item, index) => ({ item, index }));
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    if (shuffled.length > 1 && shuffled.every((tile, index) => tile.index === index)) shuffled.push(shuffled.shift());
+    return shuffled;
+  });
+  const [placed, setPlaced] = useState([]);
+  const [submitted, setSubmitted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState('');
+
+  const submitSentence = async () => {
+    if (placed.length !== targetItems.length || saving) return;
+    const answer = placed.map((tile) => tile.item).join(arrangeUnit === 'word' ? ' ' : '');
+    const correct = placed.every((tile, index) => tile.index === index);
+    if (!correct) {
+      setFeedback('Good try! Tap the words in a different order and try again.');
+      return;
+    }
+    setFeedback('');
+    setSaving(true);
+    try {
+      await axiosClient.post(`/child/activities/${activity.id}/submit`, {
+        submission_text: answer,
+        score: activity.max_score,
+        auto_graded: true,
+      });
+      setSubmitted(true);
+      if (onSubmit) onSubmit();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Your sentence could not be saved. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (targetItems.length < 2) return <div role="status" className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center font-bold text-amber-900">Your teacher is preparing this arrange activity.</div>;
+  if (submitted) return <div className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center"><div className="text-5xl">🎉</div><h3 className="mt-3 text-2xl font-black text-emerald-800">You arranged it correctly!</h3></div>;
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-5">
+      <div className="rounded-2xl bg-sky-50 p-5 text-center"><h3 className="text-xl font-black text-sky-900">🧩 Arrange {arrangeUnit === 'word' ? 'the words' : 'the letters'}</h3><p className="mt-2 font-medium text-slate-700">{activity.instructions}</p></div>
+      <div className="flex min-h-20 flex-wrap items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-sky-300 bg-white p-4" aria-label="Your answer">
+        {placed.map((tile, index) => <button type="button" key={`${tile.index}-${index}`} onClick={() => { setPlaced((current) => current.filter((_, i) => i !== index)); setTiles((current) => [...current, tile]); }} className="rounded-xl bg-indigo-600 px-4 py-2 text-lg font-black text-white">{tile.item}</button>)}
+        {!placed.length && <span className="text-sm font-semibold text-slate-400">Tap the tiles in the correct order</span>}
+      </div>
+      <div className="flex flex-wrap justify-center gap-3">
+        {tiles.map((tile, index) => <button type="button" key={`${tile.index}-${index}`} onClick={() => { setPlaced((current) => [...current, tile]); setTiles((current) => current.filter((_, i) => i !== index)); }} className="rounded-xl border-2 border-amber-300 bg-amber-100 px-5 py-3 text-lg font-black text-amber-950 shadow-sm">{tile.item}</button>)}
+      </div>
+      {feedback && <p role="status" className="rounded-xl bg-amber-50 p-3 text-center font-bold text-amber-800">{feedback}</p>}
+      <button type="button" disabled={placed.length !== targetItems.length || saving} onClick={submitSentence} className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 py-4 text-lg font-black text-white disabled:opacity-50">{saving ? 'Saving…' : 'Check my sentence ✨'}</button>
+    </div>
+  );
+}
+
+function NameWritingPlayer({ activity, config, onSubmit }) {
+  const usesChildName = config?.writing_kind === 'name' || config?.activity_mode === 'name_writing';
+  const [childName, setChildName] = useState('');
+  const [loadingName, setLoadingName] = useState(usesChildName);
+  const [nameError, setNameError] = useState('');
+
+  useEffect(() => {
+    if (!usesChildName) return undefined;
+    let cancelled = false;
+    setLoadingName(true);
+    setNameError('');
+    axiosClient.get('/child/profile')
+      .then(({ data }) => {
+        if (!cancelled) setChildName(String(data?.child?.full_name || '').trim());
+      })
+      .catch((err) => {
+        if (!cancelled) setNameError(err.response?.data?.error || 'We could not load your profile name.');
+      })
+      .finally(() => { if (!cancelled) setLoadingName(false); });
+    return () => { cancelled = true; };
+  }, [usesChildName, activity.id]);
+
+  const target = usesChildName ? childName : (config?.target_text || config?.target_name);
+  if (loadingName) return <div role="status" className="rounded-2xl bg-violet-50 p-6 text-center font-bold text-violet-900">Loading your name…</div>;
+  if (nameError) return <div role="alert" className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center font-bold text-amber-900">{nameError}<button type="button" onClick={() => { setLoadingName(true); setNameError(''); axiosClient.get('/child/profile').then(({ data }) => setChildName(String(data?.child?.full_name || '').trim())).catch((err) => setNameError(err.response?.data?.error || 'We could not load your profile name.')).finally(() => setLoadingName(false)); }} className="mt-3 block w-full rounded-xl bg-amber-500 px-4 py-2 text-white">Try again</button></div>;
+  if (!String(target || '').trim()) return <div role="status" className="rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center font-bold text-amber-900">Your name is not saved in your student profile yet. Ask your parent or teacher to update your profile.</div>;
+  return <CanvasActivityPlayer activity={activity} config={{ ...config, target_text: target, writing_kind: usesChildName ? 'name' : config?.writing_kind }} onSubmit={onSubmit} nameWriting={usesChildName} guidedWriting={config?.activity_mode === 'guided_writing'} />;
+}
+
 // ============================================
 // DRAG AND DROP PLAYER
 // ============================================
@@ -178,14 +277,6 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState(null);
-  const rightItems = useMemo(() => {
-    const shuffled = pairs.map((pair) => pair.right);
-    for (let index = shuffled.length - 1; index > 0; index -= 1) {
-      const otherIndex = Math.floor(Math.random() * (index + 1));
-      [shuffled[index], shuffled[otherIndex]] = [shuffled[otherIndex], shuffled[index]];
-    }
-    return shuffled;
-  }, [pairs]);
   const [matchedPairs, setMatchedPairs] = useState(new Set());
 
   // Calculate the result of a math expression (e.g., "3+4" = 7)
@@ -537,28 +628,12 @@ function DragAndDropPlayer({ activity, config, onSubmit }) {
         </div>
       )}
 
-      {/* Progress */}
-      <div className="bg-white rounded-2xl p-4 border-2 border-green-100">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-sm font-bold text-gray-600">Progress</span>
-          <span className="text-sm font-black text-green-600">
-            {Object.keys(answers).length} / {items.length}
-          </span>
-        </div>
-        <div className="w-full bg-gray-200 h-3 rounded-full overflow-hidden">
-          <div
-            className="bg-gradient-to-r from-green-500 to-emerald-500 h-full rounded-full transition-all duration-500 progress-bar-animated"
-            style={{ width: `${(Object.keys(answers).length / items.length) * 100}%` }}
-          />
-        </div>
-      </div>
-
       <button
         onClick={handleSubmit}
         disabled={submitted || Object.keys(answers).length !== items.length}
         className="w-full py-4 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-black text-lg rounded-2xl shadow-xl hover:shadow-2xl transition transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {Object.keys(answers).length === items.length ? '✓ Submit Answers' : `Complete All Matches (${Object.keys(answers).length}/${items.length})`}
+        Submit Answers
       </button>
     </div>
   );
@@ -879,6 +954,14 @@ function FillInBlankPlayer({ activity, config, onSubmit }) {
 // ============================================
 function MatchingPlayer({ activity, config, onSubmit }) {
   const pairs = config?.pairs || [];
+  const rightItems = useMemo(() => {
+    const shuffled = pairs.map((pair) => pair.right);
+    for (let index = shuffled.length - 1; index > 0; index -= 1) {
+      const otherIndex = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[otherIndex]] = [shuffled[otherIndex], shuffled[index]];
+    }
+    return shuffled;
+  }, [pairs]);
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [result, setResult] = useState(null);
@@ -1497,7 +1580,7 @@ function TracingPlayer({ activity, config, onSubmit }) {
   return <CanvasActivityPlayer activity={activity} config={config} onSubmit={onSubmit} tracing />;
 }
 
-function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
+function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false, nameWriting = false, guidedWriting = false }) {
   const canvasRef = useRef(null);
   const drawingRef = useRef(false);
   const lastPointRef = useRef(null);
@@ -1505,7 +1588,18 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
   const [hasDrawing, setHasDrawing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const traceItems = traceCharactersFromConfig(config);
+  const [completionPending, setCompletionPending] = useState(false);
+  const [retryingCompletion, setRetryingCompletion] = useState(false);
+  const writingTarget = String(config?.target_text || config?.target_name || '');
+  const writingKind = config?.writing_kind || (nameWriting ? 'name' : '');
+  const guidedCanvas = nameWriting || guidedWriting;
+  const traceItems = tracing
+    ? traceCharactersFromConfig(config).flatMap((item) => Array.from(item))
+    : guidedCanvas ? Array.from(writingTarget).filter((character) => !/\s/.test(character))
+    : [];
+  const [traceIndex, setTraceIndex] = useState(0);
+  const [traceSnapshots, setTraceSnapshots] = useState([]);
+  const currentTrace = traceItems[traceIndex] || '';
 
   const pointFor = (event) => {
     const canvas = canvasRef.current;
@@ -1560,18 +1654,39 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
     setHasDrawing(false);
   };
 
+  const saveLessonProgress = async () => {
+    if (!onSubmit) {
+      setCompletionPending(false);
+      return;
+    }
+
+    setRetryingCompletion(true);
+    try {
+      setCompletionPending((await onSubmit()) === false);
+    } catch {
+      setCompletionPending(true);
+    } finally {
+      setRetryingCompletion(false);
+    }
+  };
+
   const handleSubmit = async () => {
     if (!hasDrawing) return;
     setUploading(true);
     try {
-      const blob = await new Promise((resolve) => canvasRef.current.toBlob(resolve, 'image/png'));
+      const blob = (tracing || guidedCanvas) && traceItems.length > 0
+        ? await createTraceSheetBlob([...traceSnapshots, canvasRef.current.toDataURL('image/png')], traceItems)
+        : await new Promise((resolve) => canvasRef.current.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('Your drawing could not be prepared. Please try again.');
       const formData = new FormData();
-      formData.append('file', blob, 'activity-artwork.png');
-      formData.append('submission_text', tracing ? 'Completed the tracing practice.' : 'Completed the artwork.');
+      formData.append('file', blob, tracing ? 'letter-tracing-practice.png' : guidedCanvas ? 'guided-writing-practice.png' : 'activity-artwork.png');
+      formData.append(
+        'submission_text',
+        tracing ? `Traced letters: ${traceItems.join(', ')}` : guidedCanvas ? `Practiced writing ${writingKind}: ${writingTarget}` : 'Completed the artwork.'
+      );
       await axiosClient.post(`/child/activities/${activity.id}/submit`, formData);
       setSubmitted(true);
-      if (onSubmit) onSubmit();
+      await saveLessonProgress();
     } catch (err) {
       alert(err.response?.data?.error || err.message || 'Could not submit your work. Please try again.');
     } finally {
@@ -1583,8 +1698,22 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
     return (
       <div className="rounded-3xl border-2 border-emerald-200 bg-emerald-50 p-8 text-center">
         <div className="text-6xl" aria-hidden="true">🎨</div>
-        <h3 className="mt-3 text-2xl font-black text-emerald-800">Beautiful work!</h3>
-        <p className="mt-2 font-semibold text-emerald-700">Your teacher can see your creation now.</p>
+        <h3 className="mt-3 text-2xl font-black text-emerald-800">{tracing ? 'Beautiful tracing!' : 'Beautiful work!'}</h3>
+        <p className="mt-2 font-semibold text-emerald-700">
+          {completionPending
+            ? 'Your work was saved, but lesson progress could not be updated.'
+            : tracing ? 'Your traced letters have been sent to your teacher.' : 'Your teacher can see your creation now.'}
+        </p>
+        {completionPending && (
+          <button
+            type="button"
+            disabled={retryingCompletion}
+            onClick={saveLessonProgress}
+            className="mt-4 rounded-xl bg-amber-600 px-5 py-3 font-black text-white hover:bg-amber-700 disabled:opacity-60"
+          >
+            {retryingCompletion ? 'Updating progress…' : 'Try saving progress again'}
+          </button>
+        )}
       </div>
     );
   }
@@ -1592,12 +1721,24 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
   return (
     <div className="space-y-5">
       <div className="rounded-2xl bg-gradient-to-r from-pink-50 to-violet-50 p-5 text-center">
-        <h3 className="text-xl font-black text-slate-800">{tracing ? '✍️ Trace and shine!' : activity.activity_type === 'coloring' ? '🖍️ Color your picture!' : '🎨 Create your masterpiece!'}</h3>
-        <p className="mt-2 font-medium text-slate-700">{config?.prompt || activity.instructions || 'Use your finger or mouse to create your artwork.'}</p>
+        <h3 className="text-xl font-black text-slate-800">{tracing ? '✍️ Trace and shine!' : guidedCanvas ? `✍️ Write the ${writingKind || 'text'}!` : activity.activity_type === 'coloring' ? '🖍️ Color your picture!' : '🎨 Create your masterpiece!'}</h3>
+        <p className="mt-2 font-medium text-slate-700">
+          {tracing
+            ? 'Look at the letter, then trace the same shape on the canvas.'
+            : guidedCanvas ? activity.instructions || `Trace the ${writingKind || 'text'}, then write it on the canvas.`
+            : config?.prompt || activity.instructions || 'Use your finger or mouse to create your artwork.'}
+        </p>
       </div>
-      {traceItems.length > 0 && (
-        <div className="flex flex-wrap justify-center gap-3 rounded-2xl bg-amber-50 p-4">
-          {traceItems.map((item, index) => <span key={`${item}-${index}`} className="text-4xl font-black text-amber-800">{item}</span>)}
+      {guidedCanvas && <div className="rounded-2xl bg-amber-50 p-4 text-center"><p className="text-xs font-black uppercase tracking-wide text-amber-800">{writingKind === 'name' ? 'Name to write' : writingKind === 'word' ? 'Word to write' : 'Sentence to write'}</p><p className="mt-1 break-words text-3xl font-black text-amber-950">{writingTarget}</p></div>}
+      {(tracing || guidedCanvas) && currentTrace && (
+        <div className="flex items-center justify-center gap-4 rounded-2xl bg-amber-50 p-4">
+          <span className="text-sm font-black uppercase tracking-wide text-amber-800">{guidedCanvas ? 'Trace this character' : 'Trace this letter'}</span>
+          <span className="text-5xl font-black text-amber-900" style={{ fontFamily: '"Noto Sans Ethiopic", "Abyssinica SIL", sans-serif' }}>
+            {currentTrace}
+          </span>
+          <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-slate-600">
+            {traceIndex + 1} / {traceItems.length}
+          </span>
         </div>
       )}
       {(config?.example_image_url || config?.template_image_url || config?.template_image) && (
@@ -1625,27 +1766,85 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false }) {
           Clear canvas
         </button>
       </div>
-      <canvas
-        ref={canvasRef}
-        width={800}
-        height={380}
-        onPointerDown={startDrawing}
-        onPointerMove={continueDrawing}
-        onPointerUp={stopDrawing}
-        onPointerCancel={stopDrawing}
-        className="h-64 w-full touch-none rounded-2xl border-4 border-dashed border-violet-300 bg-white shadow-inner sm:h-80"
-        aria-label="Drawing canvas. Use your finger, mouse, or pen."
-      />
+      <div className="relative overflow-hidden rounded-2xl bg-white shadow-inner">
+        {(tracing || guidedCanvas) && currentTrace && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <span
+              className="select-none font-black text-slate-300/55"
+              style={{ fontFamily: '"Noto Sans Ethiopic", "Abyssinica SIL", sans-serif', fontSize: 'min(42vw, 270px)', lineHeight: 1 }}
+            >
+              {currentTrace}
+            </span>
+          </div>
+        )}
+        <canvas
+          ref={canvasRef}
+          width={800}
+          height={380}
+          onPointerDown={startDrawing}
+          onPointerMove={continueDrawing}
+          onPointerUp={stopDrawing}
+          onPointerCancel={stopDrawing}
+          className="relative block h-64 w-full touch-none rounded-2xl border-4 border-dashed border-violet-300 bg-transparent sm:h-80"
+          aria-label={tracing && currentTrace ? `Trace the letter ${currentTrace} on this canvas.` : guidedCanvas && currentTrace ? `Trace ${currentTrace} from the ${writingKind} on this canvas.` : 'Drawing canvas. Use your finger, mouse, or pen.'}
+        />
+      </div>
+      {(tracing || guidedCanvas) && traceItems.length > 1 && (
+        <p className="text-center text-sm font-semibold text-slate-600">
+          {traceSnapshots.length} of {traceItems.length} characters traced
+        </p>
+      )}
       <button
         type="button"
-        onClick={handleSubmit}
+        onClick={() => {
+          if ((tracing || guidedCanvas) && traceItems.length > 1 && traceIndex < traceItems.length - 1) {
+            if (!hasDrawing) return;
+            setTraceSnapshots((previous) => [...previous, canvasRef.current.toDataURL('image/png')]);
+            const canvas = canvasRef.current;
+            canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+            setHasDrawing(false);
+            setTraceIndex((previous) => previous + 1);
+            return;
+          }
+          handleSubmit();
+        }}
         disabled={!hasDrawing || uploading}
         className="w-full rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-4 text-lg font-black text-white shadow-lg transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {uploading ? 'Saving your masterpiece...' : 'Send my masterpiece ✨'}
+        {uploading
+          ? tracing || guidedCanvas ? 'Saving your writing...' : 'Saving your masterpiece...'
+          : (tracing || guidedCanvas) && traceItems.length > 1 && traceIndex < traceItems.length - 1
+            ? `Trace next character (${traceIndex + 1}/${traceItems.length}) →`
+            : tracing ? 'Send my tracing ✨' : guidedCanvas ? 'Send my writing ✨' : 'Send my masterpiece ✨'}
       </button>
     </div>
   );
+}
+
+async function createTraceSheetBlob(pages, letters) {
+  const pageHeight = 420;
+  const sheet = document.createElement('canvas');
+  sheet.width = 800;
+  sheet.height = pageHeight * pages.length;
+  const context = sheet.getContext('2d');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, sheet.width, sheet.height);
+
+  for (let index = 0; index < pages.length; index += 1) {
+    const image = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = pages[index];
+    });
+    const top = index * pageHeight;
+    context.fillStyle = '#334155';
+    context.font = 'bold 28px sans-serif';
+    context.fillText(`Letter ${index + 1}: ${letters[index]}`, 28, top + 34);
+    context.drawImage(image, 0, top + 40, sheet.width, pageHeight - 40);
+  }
+
+  return new Promise((resolve) => sheet.toBlob(resolve, 'image/png'));
 }
 
 // ============================================

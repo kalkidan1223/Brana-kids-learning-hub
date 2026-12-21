@@ -103,6 +103,42 @@ export default function BasicChildLessonExperience({
   const currentResource = resources[currentIndex] || null;
   const isLastStep = currentIndex === resources.length - 1;
   const currentStepCompleted = completedSteps.has(currentIndex);
+  const allRequiredStepsCompleted = resources.every(
+    (resource, index) => !resource.is_required || completedSteps.has(index)
+  );
+  const fallbackIntroCard = getIntroCardFromTracingActivity(resources) || (lesson?.learning_objectives
+    ? {
+        card_type: 'sentence',
+        sentence: lesson.learning_objectives,
+        description: 'Here is what you will learn in this lesson.',
+      }
+    : null);
+  const materialContent = currentResource?.content || {};
+  const materialMetadata = parseResourceObject(materialContent.metadata);
+  const savedMaterialCard = Array.isArray(materialMetadata.cards)
+    ? materialMetadata.cards[0]
+    : null;
+  const sentenceText = materialMetadata.sentence || savedMaterialCard?.sentence || (
+    /sentence/i.test(currentResource?.title || '') ? materialContent.text_content : ''
+  ) || '';
+  const sentenceVisualCard = currentResource?.resource_type === 'material' && sentenceText
+    ? { ...materialMetadata, card_type: 'sentence', sentence: sentenceText, audio_url: materialMetadata.audio_url || materialContent.file_url || '' }
+    : null;
+  const isEmptyIntroductionCard = currentResource?.resource_type === 'material'
+    && /introduction\s+card/i.test(currentResource.title || '')
+    && !materialContent.file_url
+    && !materialContent.text_content
+    && !materialMetadata.cards?.length
+    && !materialMetadata.symbol
+    && !materialMetadata.character
+    && !materialMetadata.word
+    && !!fallbackIntroCard;
+  const activeVisualCard = materialMetadata.card_type || materialMetadata.symbol || materialMetadata.number || materialMetadata.word || materialMetadata.sentence
+    ? materialMetadata
+    : savedMaterialCard?.symbol || savedMaterialCard?.character || savedMaterialCard?.word
+      ? savedMaterialCard
+      : sentenceVisualCard ? sentenceVisualCard
+        : isEmptyIntroductionCard ? fallbackIntroCard : null;
 
   // Play audio or speak text
   const speakCurrent = (textToSpeak) => {
@@ -127,6 +163,25 @@ export default function BasicChildLessonExperience({
       onResourceCompleted(res.id);
     }
 
+  };
+
+  const completeLearningCard = async (indexToMark) => {
+    const resource = resources[indexToMark];
+    if (!resource?.resource_id) {
+      setActivityFeedback({ message: 'We could not save this card. Please ask your teacher for help.' });
+      return false;
+    }
+
+    try {
+      await axiosClient.post(`/child/learning/progress/material/${resource.resource_id}/complete`);
+      setActivityFeedback(null);
+      await markStepDone(indexToMark);
+      return true;
+    } catch (error) {
+      console.error('Learning card completion request failed:', error.response?.data || error.message);
+      setActivityFeedback({ message: 'The card could not be saved yet. Please tap “Say It!” to try again.' });
+      return false;
+    }
   };
 
   const handleNext = async () => {
@@ -328,9 +383,6 @@ export default function BasicChildLessonExperience({
         <p className="text-xs sm:text-sm font-black text-indigo-900 flex-1">
           {getMascotCheer()}
         </p>
-        <span className="text-xs font-black text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-full">
-          {Math.min(100, Math.round((completedSteps.size / Math.max(1, resources.length)) * 100))}% Done
-        </span>
       </div>
 
       {/* Main Interactive Stage */}
@@ -365,9 +417,11 @@ export default function BasicChildLessonExperience({
                   : 'Quiz & Review'}
               </span>
               <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-                {currentResource?.title}
+                {currentResource?.resource_type === 'activity' && currentResource?.content?.activity_type === 'letter_tracing'
+                  ? 'Trace the letter'
+                  : currentResource?.title}
               </h2>
-              {currentResource?.description && (
+              {currentResource?.description && currentResource?.content?.activity_type !== 'letter_tracing' && (
                 <p className="text-sm font-semibold text-slate-600 max-w-xl mx-auto">
                   {currentResource.description}
                 </p>
@@ -376,23 +430,16 @@ export default function BasicChildLessonExperience({
 
             {/* Content Renderer by Resource Type */}
             <div className="pt-2">
-              {currentResource?.is_locked ? (
-                <div className="mx-auto max-w-xl rounded-3xl border-2 border-amber-300 bg-amber-50 p-8 text-center">
-                  <div className="text-5xl" aria-hidden="true">🔒</div>
-                  <h3 className="mt-3 text-xl font-black text-amber-950">Finish the lesson steps first</h3>
-                  <p className="mt-2 text-sm font-semibold text-amber-900">
-                    Complete all required videos, materials, and activities before taking this quiz.
-                  </p>
-                </div>
-              ) : currentResource?.content?.metadata?.card_type ||
+              {/* 1. LEARNING CARD (Character, Number, Vocabulary, or Picture Card) */}
+              {currentResource?.content?.metadata?.card_type ||
               currentResource?.content?.metadata?.symbol ||
               currentResource?.content?.metadata?.number ||
               currentResource?.content?.metadata?.word ? (
                 <LearningCardStage
-                  card={currentResource.content.metadata}
+                  card={activeVisualCard}
                   content={currentResource.content}
                   speakCurrent={speakCurrent}
-                  onDone={() => markStepDone(currentIndex)}
+                  onDone={() => completeLearningCard(currentIndex)}
                 />
               ) : currentResource?.resource_type === 'material' ? (
                 <MaterialStage
@@ -406,26 +453,51 @@ export default function BasicChildLessonExperience({
                   onDone={() => markStepDone(currentIndex)}
                 />
               ) : currentResource?.resource_type === 'activity' ? (
-                <ActivityStage
-                  resource={currentResource}
-                  allResources={resources}
-                  activityAnswer={activityAnswer}
-                  setActivityAnswer={setActivityAnswer}
-                  activityFeedback={activityFeedback}
-                  setActivityFeedback={setActivityFeedback}
-                  playSoundEffect={playSoundEffect}
-                  onDone={() => markStepDone(currentIndex)}
-                />
+                <div className="space-y-4">
+                  <ActivityPlayer
+                    key={currentResource.resource_id}
+                    activity={{
+                      id: currentResource.resource_id,
+                      title: currentResource.title,
+                      instructions: currentResource.content?.instructions || currentResource.description,
+                      activity_type: currentResource.content?.activity_type,
+                      activity_config: currentResource.content?.activity_config || {},
+                      max_score: currentResource.content?.max_score || 100,
+                    }}
+                    onComplete={async () => {
+                      try {
+                        await axiosClient.post(`/child/learning/progress/activity/${currentResource.resource_id}/complete`);
+                        setActivityFeedback(null);
+                        markStepDone(currentIndex);
+                        return true;
+                      } catch {
+                        setActivityFeedback({ correct: false, message: 'Your answers could not be saved yet. Please try again.' });
+                        return false;
+                      }
+                    }}
+                  />
+                </div>
               ) : currentResource?.resource_type === 'quiz' ? (
-                <QuizStage
-                  resource={currentResource}
-                  playSoundEffect={playSoundEffect}
-                  onDone={() => markStepDone(currentIndex)}
-                />
+                <div className="mx-auto max-w-lg space-y-4 rounded-3xl border-2 border-indigo-100 bg-indigo-50/70 p-8 text-center">
+                  <p className="text-lg font-black text-slate-900">Ready for your quiz?</p>
+                  <p className="text-sm font-semibold text-slate-600">Your answers and score will be saved as a real quiz attempt.</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/child/quizzes/${currentResource.resource_id}`)}
+                    className="rounded-2xl bg-indigo-600 px-6 py-3 font-black text-white shadow-lg transition hover:bg-indigo-700"
+                  >
+                    Start Quiz →
+                  </button>
+                </div>
               ) : (
                 <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-8 text-center text-slate-600 font-medium">
                   {currentResource?.title}
                 </div>
+              )}
+              {activityFeedback && (
+                <p role="alert" className="mt-4 rounded-xl bg-rose-50 p-3 text-center text-sm font-bold text-rose-800">
+                  {activityFeedback.message}
+                </p>
               )}
             </div>
           </div>
@@ -569,20 +641,64 @@ export default function BasicChildLessonExperience({
 // ----------------------------------------------------------------------------
 // LEARNING CARD STAGE (Fidel, Number, Vocabulary, or Picture card)
 // ----------------------------------------------------------------------------
+function getIntroCardFromTracingActivity(resources) {
+  for (const resource of resources) {
+    if (resource.resource_type !== 'activity') continue;
+    const activityType = String(resource.content?.activity_type || resource.activity_type || '').toLowerCase();
+    const config = parseResourceObject(resource.content?.activity_config || resource.activity_config);
+    const hasTracingData = Array.isArray(config.letters)
+      || Array.isArray(config.trace_chars)
+      || Array.isArray(config.items) && (config.trace_char || config.guide_word)
+      || config.trace_char || config.character || config.symbol;
+    if (!activityType.includes('trac') && !activityType.includes('writ') && !hasTracingData) continue;
+
+    const firstLetter = Array.isArray(config.letters) ? config.letters[0] : null;
+    const traceCharacters = traceCharactersFromConfig(config);
+    const symbol = typeof firstLetter === 'string'
+      ? firstLetter.trim()
+      : String(firstLetter?.base || firstLetter?.character || firstLetter?.value || config.trace_char || config.character || config.symbol || traceCharacters[0] || '').trim();
+    if (!symbol) continue;
+
+    return {
+      symbol,
+      word: firstLetter?.word || config.guide_word || '',
+      translation: firstLetter?.translation || firstLetter?.english || '',
+      sound: firstLetter?.sound || config.sound || config.guide_sound || config.audio_sound || '',
+      audio_url: firstLetter?.audio_url || config.audio_url || '',
+      emoji: firstLetter?.emoji || '',
+      description: 'Look at this letter, say its sound, then trace it in the next activity.',
+      card_type: 'letter',
+    };
+  }
+  return null;
+}
+
+function parseResourceObject(value) {
+  if (!value) return {};
+  if (typeof value === 'object') return value;
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return {}; }
+  }
+  return {};
+}
+
 function LearningCardStage({ card, content, speakCurrent, onDone }) {
   const symbol = card?.symbol || card?.character || card?.number || '';
+  const sentence = card?.sentence || (card?.card_type === 'sentence' ? content?.text_content : '') || '';
   const word = card?.word || card?.english || card?.meaning || '';
   const translation = card?.translation || card?.amharic || '';
   const sound = card?.sound || card?.romanized || card?.pronunciation || '';
-  const description = card?.description || content?.text_content || '';
+  const description = card?.description || (sentence ? '' : content?.text_content || '');
   const imageUrl = resolveFileUrl(card?.image_url || card?.file_url || content?.thumbnail_url || (content?.material_type === 'image' ? content?.file_url : null));
-  const audioUrl = resolveFileUrl(card?.audio_url || (content?.material_type === 'audio' ? content?.file_url : null));
+  const audioUrl = resolveFileUrl(card?.audio_url || (sentence ? content?.file_url : null) || (content?.material_type === 'audio' ? content?.file_url : null));
 
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
 
   const speakCard = () => {
     let toSpeak = '';
-    if (symbol && word) {
+    if (sentence) {
+      toSpeak = sentence;
+    } else if (symbol && word) {
       toSpeak = `${symbol}. ${word}`;
     } else if (symbol) {
       toSpeak = sound ? `${symbol}. ${sound}` : symbol;
@@ -646,6 +762,14 @@ function LearningCardStage({ card, content, speakCurrent, onDone }) {
             {symbol}
           </span>
         )}
+
+        {sentence && (
+          <p className="mt-3 break-words text-2xl sm:text-3xl font-black leading-relaxed text-indigo-900">
+            {sentence}
+          </p>
+        )}
+
+        {card?.emoji && <span className="mt-2 text-5xl" aria-hidden="true">{card.emoji}</span>}
 
         {word && (
           <span className="mt-2 text-2xl font-black text-indigo-700 capitalize tracking-wide">
@@ -1291,15 +1415,18 @@ function InteractiveMatchingPlayer({ pairs = [], activityId, maxScore, playSound
 
       if (updated.size === pairs.length) {
         setFeedback('🌟 You matched all items correctly! Fantastic job!');
-        if (onDone) onDone();
         try {
           await axiosClient.post(`/child/activities/${activityId}/submit`, {
-            submission_text: JSON.stringify({ completed: true }),
-            score: maxScore,
-            auto_graded: true,
+            submission_text: JSON.stringify({
+              answers: Object.fromEntries(pairs.map((pair, index) => [
+                pair.left || pair.character || pair.source || String(index),
+                pair.right || pair.target || pair.word || '',
+              ])),
+            }),
           });
+          if (onDone) await onDone();
         } catch {
-          // silent
+          setFeedback('We could not save your answers yet. Please try again.');
         }
       }
     } else {
@@ -1444,75 +1571,6 @@ function InteractiveCountingPlayer({ targetCount, itemEmoji, options, activityId
           {feedback}
         </div>
       )}
-    </div>
-  );
-}
-
-// ----------------------------------------------------------------------------
-// QUIZ STAGE (Child-friendly quiz questions)
-// ----------------------------------------------------------------------------
-function QuizStage({ resource, playSoundEffect, onDone }) {
-  const quiz = resource.content?.quiz || {};
-  const questions = quiz.questions || [];
-  const [qIndex, setQIndex] = useState(0);
-  const [selectedAnswer, setSelectedAnswer] = useState(null);
-  const [score, setScore] = useState(0);
-  const [finished, setFinished] = useState(false);
-
-  const currentQ = questions[qIndex];
-
-  if (!currentQ || questions.length === 0) {
-    return (
-      <div className="rounded-3xl border-2 border-slate-200 bg-slate-50 p-8 text-center text-slate-600 font-bold">
-        Practice quiz complete!
-      </div>
-    );
-  }
-
-  const options = Array.isArray(currentQ.options)
-    ? currentQ.options
-    : typeof currentQ.options === 'object'
-    ? Object.values(currentQ.options)
-    : ['True', 'False'];
-
-  const handleAnswer = (option) => {
-    setSelectedAnswer(option);
-    playSoundEffect('success');
-
-    setTimeout(() => {
-      if (qIndex + 1 < questions.length) {
-        setSelectedAnswer(null);
-        setQIndex((prev) => prev + 1);
-      } else {
-        setFinished(true);
-        if (onDone) onDone();
-      }
-    }, 600);
-  };
-
-  return (
-    <div className="mx-auto max-w-lg space-y-6 text-center">
-      <div className="text-xs font-black uppercase tracking-wider text-purple-600">
-        Question {qIndex + 1} of {questions.length}
-      </div>
-      <h3 className="text-xl font-black text-slate-900">{currentQ.question_text}</h3>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        {options.map((opt, idx) => (
-          <button
-            key={idx}
-            type="button"
-            onClick={() => handleAnswer(opt)}
-            className={`rounded-2xl border-2 p-4 text-center font-black text-base transition active:scale-95 shadow-sm ${
-              selectedAnswer === opt
-                ? 'border-purple-600 bg-purple-100 text-purple-950'
-                : 'border-slate-200 bg-white text-slate-800 hover:border-purple-300'
-            }`}
-          >
-            {opt}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }

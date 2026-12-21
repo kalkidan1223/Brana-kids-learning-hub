@@ -20,6 +20,20 @@ async function getStudentId(req) {
   return resolveStudentId(req);
 }
 
+function isLearningCardMaterial(value, title = '') {
+  let metadata = value;
+  if (typeof metadata === 'string') {
+    try {
+      metadata = JSON.parse(metadata);
+    } catch {
+      metadata = null;
+    }
+  }
+  return Boolean(metadata && typeof metadata === 'object' &&
+    (metadata.type === 'learning_card' || Boolean(metadata.card_type) || Array.isArray(metadata.cards))) ||
+    /^introduction\s+card(?:\b|$)/i.test(String(title).trim());
+}
+
 /**
  * Calculate lesson progress based on completed required resources
  */
@@ -536,7 +550,11 @@ async function getLessonJourney(req, res, next) {
        LEFT JOIN learning_materials lm ON lr.resource_type = 'material' AND lm.id = lr.resource_id
        LEFT JOIN videos v ON lr.resource_type = 'video' AND v.id = lr.resource_id
        LEFT JOIN activities a ON lr.resource_type = 'activity' AND a.id = lr.resource_id
-       LEFT JOIN activity_submissions asub ON lr.resource_type = 'activity' AND asub.activity_id = a.id AND asub.student_id = $1
+       LEFT JOIN LATERAL (
+         SELECT * FROM activity_submissions
+         WHERE activity_id = a.id AND student_id = $1
+         ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
+       ) asub ON lr.resource_type = 'activity'
        LEFT JOIN quizzes q ON lr.resource_type = 'quiz' AND q.id = lr.resource_id
        LEFT JOIN LATERAL (
          SELECT qa_inner.score, qa_inner.percentage, qa_inner.passed as is_passed
@@ -580,7 +598,7 @@ async function getLessonJourney(req, res, next) {
                 qq.points, qq.order_index, qq.explanation, qq.question_config,
                 qq.instruction_text, qq.image_url, qq.audio_url, qq.hint
          FROM quiz_questions qq
-         WHERE qq.quiz_id = ANY($1::bigint[])
+         WHERE qq.quiz_id = ANY($1::bigint[]) AND qq.is_active = TRUE
          ORDER BY qq.order_index ASC, qq.id ASC`,
         [quizIds]
       );
@@ -787,7 +805,22 @@ async function getResourceDetail(req, res, next) {
         status: completed ? 'completed' : watchedSeconds > 0 ? 'in_progress' : 'not_started',
       };
     } else if (resourceType === 'material') {
-      const materialResult = await query('SELECT * FROM learning_materials WHERE id = $1', [resourceId]);
+      const materialResult = await query(
+        `SELECT lm.*,
+                (SELECT lr.title
+                 FROM lesson_resources lr
+                 WHERE lr.resource_type = 'material' AND lr.resource_id = lm.id
+                 ORDER BY lr.id DESC
+                 LIMIT 1) AS lesson_resource_title,
+                EXISTS (
+                  SELECT 1 FROM lesson_resources lr
+                  WHERE lr.resource_type = 'material' AND lr.resource_id = lm.id
+                    AND lr.title ILIKE 'Introduction Card%'
+                ) AS is_lesson_card
+         FROM learning_materials lm
+         WHERE lm.id = $1`,
+        [resourceId]
+      );
       resource = materialResult.rows[0];
       
       const progressResult = await query(
@@ -809,6 +842,7 @@ async function getResourceDetail(req, res, next) {
         [studentId, resourceId]
       );
       progress.reading_segments = readingResult.rows;
+      const cardSegment = readingResult.rows.find(row => row.segment_key === 'card');
       const pdfSegments = readingResult.rows.filter(row => row.segment_key.startsWith('pdf:'));
       progress.read_pages = pdfSegments
         .filter(row => Number.isInteger(Number(row.segment_key.slice(4))) && Number(row.active_seconds) >= Number(row.required_seconds || 10))
@@ -816,6 +850,10 @@ async function getResourceDetail(req, res, next) {
       progress.read_seconds = pdfSegments.reduce((sum, row) => sum + Math.min(Number(row.active_seconds || 0), Number(row.required_seconds || 10)), 0);
       progress.required_read_seconds = requiredTextReadingSeconds(resource.content);
       const materialType = String(resource.type || '').toLowerCase();
+      const isLearningCard = resource.is_lesson_card || isLearningCardMaterial(
+        resource.metadata,
+        resource.lesson_resource_title || resource.title
+      );
       const isPdf = materialType === 'pdf' || /\.pdf(?:$|\?)/i.test(resource.file_url || '');
       const hasText = !isPdf && String(resource.content || '').trim().length > 0;
       const textSegment = readingResult.rows.find(row => row.segment_key === 'text');
@@ -823,7 +861,10 @@ async function getResourceDetail(req, res, next) {
       const audioSegment = readingResult.rows.find(row => row.segment_key === 'audio');
       const documentSegment = readingResult.rows.find(row => row.segment_key === 'document');
       const textComplete = !hasText || !!(textSegment && Number(textSegment.active_seconds) >= progress.required_read_seconds && textSegment.scroll_complete);
-      if (isPdf) {
+      if (isLearningCard) {
+        progress.completed = Boolean(cardSegment);
+        progress.view_percentage = progress.completed ? 100 : 0;
+      } else if (isPdf) {
         const pageCount = Math.max(0, Number(progress.total_pages) || 0);
         const pages = new Set(progress.read_pages.filter(page => page <= pageCount));
         const requiredTotalSeconds = Math.max(pageCount * 5, Number(progress.total_reading_seconds) || (pageCount * 10));
@@ -854,7 +895,7 @@ async function getResourceDetail(req, res, next) {
       resource = activityResult.rows[0];
       
       const submissionResult = await query(
-        'SELECT * FROM activity_submissions WHERE student_id = $1 AND activity_id = $2 ORDER BY submitted_at DESC LIMIT 1',
+        'SELECT * FROM activity_submissions WHERE student_id = $1 AND activity_id = $2 ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1',
         [studentId, resourceId]
       );
       progress = submissionResult.rows[0] || { status: 'not_started' };
@@ -1135,13 +1176,29 @@ async function updateMaterialProgress(req, res, next) {
     }
 
     const materialResult = await query(
-      'SELECT id, type, file_url, content FROM learning_materials WHERE id = $1',
+      `SELECT lm.id, lm.type, lm.title, lm.file_url, lm.content, lm.metadata,
+              lr.title AS lesson_resource_title,
+              EXISTS (
+                SELECT 1 FROM lesson_resources card_lr
+                WHERE card_lr.resource_type = 'material' AND card_lr.resource_id = lm.id
+                  AND card_lr.title ILIKE 'Introduction Card%'
+              ) AS is_lesson_card
+       FROM learning_materials lm
+       LEFT JOIN lesson_resources lr
+         ON lr.resource_type = 'material' AND lr.resource_id = lm.id
+       WHERE lm.id = $1
+       ORDER BY lr.id DESC
+       LIMIT 1`,
       [materialId]
     );
     const material = materialResult.rows[0];
     if (!material) return res.status(404).json({ error: 'Material not found' });
 
     const type = String(material.type || '').toLowerCase();
+    const isLearningCard = material.is_lesson_card || isLearningCardMaterial(
+      material.metadata,
+      material.lesson_resource_title || material.title
+    );
     const isPdf = type === 'pdf' || /\.pdf(?:$|\?)/i.test(material.file_url || '');
     const hasText = !isPdf && String(material.content || '').trim().length > 0;
     const totalPages = Number(suppliedTotalPages);
@@ -1149,7 +1206,9 @@ async function updateMaterialProgress(req, res, next) {
     let validKey = false;
     let pageRequiredSeconds = 10;
     let totalReadingSeconds = 0;
-    if (isPdf) {
+    if (isLearningCard) {
+      validKey = key === 'card';
+    } else if (isPdf) {
       const match = key.match(/^pdf:(\d+)$/);
       const pageWordCount = Number(suppliedPageWordCount);
       totalReadingSeconds = Number(suppliedTotalReadingSeconds);
@@ -1169,7 +1228,7 @@ async function updateMaterialProgress(req, res, next) {
     }
     if (!validKey) {
       return res.status(400).json({
-        error: 'Progress must come from the in-lesson reader while the content is visible.',
+        error: 'This step could not be marked complete yet. Please try again.',
         code: 'READING_HEARTBEAT_REQUIRED',
       });
     }
@@ -1193,7 +1252,10 @@ async function updateMaterialProgress(req, res, next) {
            required_seconds = EXCLUDED.required_seconds,
            last_heartbeat_at = now(),
            updated_at = now()`,
-        [studentId, materialId, key, !!scrollComplete, pageRequiredSeconds]
+        // The database requires a 5–15 second threshold even for cards. A card
+        // completes from its `card` segment immediately; this value is only
+        // stored to satisfy the shared reading-segment schema constraint.
+        [studentId, materialId, key, !!scrollComplete || isLearningCard, pageRequiredSeconds]
       );
 
       const segmentsResult = await client.query(
@@ -1219,7 +1281,10 @@ async function updateMaterialProgress(req, res, next) {
       let isCompleted = false;
       let requiredPct = 100;
 
-      if (isPdf) {
+      if (isLearningCard) {
+        isCompleted = Boolean(readSegments.find(segment => segment.segment_key === 'card'));
+        viewPct = isCompleted ? 100 : 0;
+      } else if (isPdf) {
         pages = completedPages.size;
         effectiveTotalPages = totalPages;
         const requiredSeconds = Number(totalReadingSeconds);
@@ -1306,6 +1371,84 @@ async function updateMaterialProgress(req, res, next) {
   }
 }
 
+// A learning card is completed explicitly when the child taps its audio button.
+// It is not a reading session, so it should not depend on a reader heartbeat or
+// update unrelated reading-time/streak counters.
+async function completeLearningCard(req, res, next) {
+  try {
+    const studentId = await getStudentId(req);
+    if (!studentId) return res.status(403).json({ error: 'Student access required' });
+
+    const { materialId } = req.params;
+    const access = await getResourceAccess(studentId, 'material', materialId);
+    if (!access.exists) return res.status(404).json({ error: 'Learning card not found' });
+    if (access.isLocked) {
+      return res.status(403).json({ error: 'This step is locked.', code: 'RESOURCE_LOCKED' });
+    }
+
+    const materialResult = await query(
+      `SELECT lm.id, lm.title, lm.metadata, lr.title AS lesson_resource_title
+       FROM learning_materials lm
+       LEFT JOIN lesson_resources lr
+         ON lr.resource_type = 'material' AND lr.resource_id = lm.id
+       WHERE lm.id = $1
+       ORDER BY lr.id DESC
+       LIMIT 1`,
+      [materialId]
+    );
+    const material = materialResult.rows[0];
+    if (!material || !isLearningCardMaterial(material.metadata, material.lesson_resource_title || material.title)) {
+      return res.status(400).json({ error: 'This learning card is not available to complete.' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // The lesson reader derives card completion from this explicit segment.
+      // Keep it in sync with the aggregate material/resource progress so the
+      // card remains complete after a refresh and lesson verification agrees.
+      await client.query(
+        `INSERT INTO student_material_reading_segments (
+           student_id, material_id, segment_key, active_seconds, scroll_complete,
+           required_seconds, last_heartbeat_at, updated_at
+         ) VALUES ($1, $2, 'card', 0, TRUE, 10, now(), now())
+         ON CONFLICT (student_id, material_id, segment_key)
+         DO UPDATE SET
+           scroll_complete = TRUE,
+           last_heartbeat_at = now(),
+           updated_at = now()`,
+        [studentId, materialId]
+      );
+      await client.query(
+        `INSERT INTO student_material_progress (
+           student_id, material_id, pages_viewed, total_pages, view_percentage,
+           progress_percentage, completed, status, total_reading_seconds, last_viewed_at, updated_at
+         ) VALUES ($1, $2, 0, 1, 100, 100, TRUE, 'completed', 0, now(), now())
+         ON CONFLICT (student_id, material_id)
+         DO UPDATE SET
+           view_percentage = 100,
+           progress_percentage = 100,
+           completed = TRUE,
+           status = 'completed',
+           last_viewed_at = now(),
+           updated_at = now()`,
+        [studentId, materialId]
+      );
+      await updateResourceProgressFromMaterial(client, studentId, materialId, true, 100);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    res.json({ success: true, completed: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
 async function updateResourceProgressFromMaterial(client, studentId, materialId, completed, progressPercentage = completed ? 100 : 0) {
   const resourceResult = await client.query(
     'SELECT id, lesson_id FROM lesson_resources WHERE resource_type = $1 AND resource_id = $2',
@@ -1365,6 +1508,7 @@ async function completeActivity(req, res, next) {
     const submission = await query(
       `SELECT id FROM activity_submissions
        WHERE activity_id = $1 AND student_id = $2
+         AND status IN ('graded', 'reviewed')
        ORDER BY submitted_at DESC NULLS LAST LIMIT 1`,
       [activityId, studentId]
     );
@@ -1594,6 +1738,7 @@ module.exports = {
   getMaterialPdf,
   updateVideoProgress,
   updateMaterialProgress,
+  completeLearningCard,
   completeActivity,
   completeQuiz,
   getAchievements,

@@ -72,6 +72,17 @@ export default function InstructorLessonCreate() {
         });
         setLessonBuilderType(lesson.lesson_builder_type || 'structured');
         setCourseTitle(lesson.course_title || '');
+        setTargetCourseId(String(lesson.course_id || courseId || ''));
+        if (lesson.lesson_builder_type === 'visual') {
+          setUseGuidedBuilder(true);
+          setCourses([{
+            course_id: lesson.course_id,
+            course_title: lesson.course_title,
+            title: lesson.course_title,
+            subject_name: lesson.subject_name,
+            lesson_builder_type: lesson.lesson_builder_type,
+          }]);
+        }
       }
     } catch (err) {
       setError(err.response?.data?.error || 'Could not load lesson details');
@@ -138,7 +149,7 @@ export default function InstructorLessonCreate() {
 
   const backTo = courseId ? `/instructor/courses/${courseId}` : '/instructor/lessons';
 
-  if (useGuidedBuilder && !isEdit) {
+  if (useGuidedBuilder) {
     return (
       <InstructorLayout>
         <div className="pb-12 max-w-5xl mx-auto">
@@ -146,10 +157,21 @@ export default function InstructorLessonCreate() {
             <Link to={backTo} className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 hover:underline">
               <MdArrowBack /> Back {courseTitle ? `to ${courseTitle}` : 'to Lessons'}
             </Link>
+<<<<<<< HEAD
+=======
+            <button
+              type="button"
+              onClick={() => setUseGuidedBuilder(false)}
+              className="text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-xl border border-slate-300 transition"
+            >
+              {isEdit ? 'Open Standard Lesson Editor' : 'Switch to Standard Structured Form'}
+            </button>
+>>>>>>> 9313e8e8ca72f756977d1ee24da9eb442d3a679f
           </div>
           <BasicGuidedLessonBuilder
             initialCourseId={courseId || targetCourseId}
             courses={courses.length > 0 ? courses : [{ course_id: courseId, course_title: courseTitle }]}
+            initialLessonId={lessonId}
             onCancel={() => navigate(backTo)}
           />
         </div>

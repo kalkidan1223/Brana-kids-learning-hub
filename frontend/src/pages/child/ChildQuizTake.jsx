@@ -55,7 +55,12 @@ export default function ChildQuizTake() {
   // Timer
   const [timeLeft, setTimeLeft] = useState(null);
   const timerRef = useRef(null);
+<<<<<<< HEAD
   const quizRequestInProgressRef = useRef(false);
+=======
+  const startAttemptRef = useRef(false);
+  const attemptIdRef = useRef(null);
+>>>>>>> 9313e8e8ca72f756977d1ee24da9eb442d3a679f
 
   useEffect(() => {
     fetchQuiz();
@@ -108,7 +113,8 @@ export default function ChildQuizTake() {
       setSubmitting(true);
 
       // Track attempt on backend idempotently
-      await axiosClient.post(`/child/quizzes/${id}/start`);
+      const { data: attempt } = await axiosClient.post(`/child/quizzes/${id}/start`);
+      attemptIdRef.current = attempt.attempt_id;
 
       setAnswers({});
       setCurrentQuestion(0);
@@ -117,7 +123,10 @@ export default function ChildQuizTake() {
 
       // Set up timer if time limit exists
       if (quiz?.time_limit_seconds && quiz.time_limit_seconds > 0) {
-        setTimeLeft(quiz.time_limit_seconds);
+        const remaining = attempt.expires_at
+          ? Math.max(0, Math.ceil((new Date(attempt.expires_at).getTime() - Date.now()) / 1000))
+          : quiz.time_limit_seconds;
+        setTimeLeft(remaining);
         if (timerRef.current) clearInterval(timerRef.current);
         timerRef.current = setInterval(() => {
           setTimeLeft((prev) => {
@@ -188,7 +197,10 @@ export default function ChildQuizTake() {
     if (timerRef.current) clearInterval(timerRef.current);
 
     try {
-      const res = await axiosClient.post(`/child/quizzes/${id}/submit`, { answers });
+      const res = await axiosClient.post(`/child/quizzes/${id}/submit`, {
+        answers,
+        attempt_id: attemptIdRef.current,
+      });
       const data = res.data;
 
       // A passing attempt unlocks this step on the lesson journey. The backend

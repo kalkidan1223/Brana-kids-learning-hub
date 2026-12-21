@@ -92,6 +92,51 @@ The training unit tests use only in-memory development fixtures to verify that
 features are built from earlier attempts and student IDs are excluded from
 predictive features. They do not write to PostgreSQL or report model metrics.
 
+## Synthetic development data
+
+Generate a repeatable, isolated train/test dataset from currently published
+activities that the Node server's real activity grader can score:
+
+```powershell
+node generate_synthetic_data.js
+```
+
+The generator reads curriculum definitions from PostgreSQL and writes only CSV
+files under `data/`; it never inserts student, parent, attempt, or progress rows
+into the application database. It creates synthetic IDs rather than names or
+login accounts. Default output is 500 synthetic profiles with 10 activity
+attempts each, split by learner into 400 training profiles and 100 held-out
+test profiles. Use `SYNTHETIC_STUDENTS`,
+`SYNTHETIC_ATTEMPTS_PER_STUDENT`, `SYNTHETIC_TRAIN_FRACTION`, and
+`SYNTHETIC_SEED` to change the repeatable development sample.
+
+Only active, published activities with valid content that the existing server
+grader can score are used. The current local curriculum produces 5,000 activity
+attempts from two gradeable activities in KG1 English. It has no active quizzes
+and no skill tags, so the generator correctly produces zero quiz attempts and
+zero topic-labeled examples rather than inventing questions or objectives.
+The profile and response CSVs are for development inspection; `*_train_events.csv`
+and `*_test_events.csv` use the feature-input columns accepted by
+`train_model.py`. All generated CSVs are ignored by Git.
+
+To run an explicit synthetic experiment, first install the AI service
+requirements, then point training and held-out evaluation at their separate
+files and select an isolated artifact path:
+
+```powershell
+$env:ML_TRAINING_DATA = "data/synthetic_train_events.csv"
+$env:ML_TEST_DATA = "data/synthetic_test_events.csv"
+$env:ML_MODEL_PATH = "models/student_struggle_synthetic.joblib"
+$env:ALLOW_SYNTHETIC_MODEL_TRAINING = "1"
+python train_model.py
+```
+
+Synthetic training requires both the explicit opt-in and a separate held-out
+synthetic learner set. It rejects mixed real/synthetic files and refuses to
+write to the production artifact path. These experiments test the pipeline;
+their metrics must not be presented as real-world recommendation accuracy or
+used by the child portal as a production model.
+
 After a successful training run, start inference separately:
 
 ```powershell
@@ -124,3 +169,47 @@ installed). The Python service, training pipeline, and unit tests could not be
 executed here. After installing Python and requirements, run the commands
 above; the current one-event export should be rejected without creating a
 model artifact.
+
+# Isolated evidence recommendation endpoint
+
+The Python service also exposes `POST /v2/recommendations/analyze`. It is an
+isolated first-stage recommender: it accepts deidentified learner references,
+graded attempts tagged to a topic, and the caller's list of content. Content is
+considered only when `published` and `accessible` are both true and grade,
+subject, and topic match exactly. It does not read or write the application
+database and does not approve or assign recommendations.
+
+The default policy requires two distinct attempts for an individual finding
+(weighted score below 60%). A class finding requires at least five learners
+with two attempts each, with at least 40% below 60%. Findings have
+`pending_review` status and `approval_required: true`; an instructor must review
+and approve them in a future application integration.
+
+When no matching published content exists, the endpoint may search YouTube if
+`YOUTUBE_DATA_API_KEY` is configured. It requests safe-search, embeddable videos
+and checks that results are public and embeddable. Results are suggestions for
+instructor review only. Without the key, the response reports
+`youtube_search_status: "api_key_not_configured"`. Candidate presence is not
+proof of curriculum fit or child suitability.
+
+Example request (send `X-Internal-Token` using the configured
+`ML_SERVICE_TOKEN`):
+
+```json
+{
+  "students": [{
+    "learner_ref": "opaque-reference",
+    "section": "KG1-A",
+    "attempts": [
+      {"attempt_id":"a1","topic_id":12,"topic_name":"Letter A","subject_code":"ENG","subject_name":"English","grade_code":"KG1","score":2,"maximum_score":10,"assessed_at":"2026-12-01T10:00:00Z"},
+      {"attempt_id":"a2","topic_id":12,"topic_name":"Letter A","subject_code":"ENG","subject_name":"English","grade_code":"KG1","score":3,"maximum_score":10,"assessed_at":"2026-12-03T10:00:00Z"}
+    ]
+  }],
+  "content": [],
+  "include_youtube": true
+}
+```
+
+Run the isolated service from this folder with `uvicorn app:app --port 8001`.
+The legacy Node application is not connected to this endpoint in this stage.
+
