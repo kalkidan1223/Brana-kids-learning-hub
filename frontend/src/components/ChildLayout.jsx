@@ -262,10 +262,10 @@ export default function ChildLayout() {
               {/* Logout */}
               <button
                 onClick={() => {
-                  if (user?.role === 'student' || user?.role === 'parent') {
+                  if (user?.role === 'parent') {
                     setParentPinAction('logout');
                   } else if (confirm('Are you sure you want to log out?')) {
-                    logout();
+                    logout({ fromChildPortal: true });
                   }
                 }}
                 className="px-3 py-2 bg-gradient-to-r from-purple-500 to-pink-500 text-white rounded-xl text-xs font-bold hover:shadow-md transition active:scale-95 hidden sm:block cursor-pointer"

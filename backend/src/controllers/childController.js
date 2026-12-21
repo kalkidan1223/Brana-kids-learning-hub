@@ -1,4 +1,4 @@
-const { query } = require('../config/db');
+const { query, pool } = require('../config/db');
 const { resolvePins } = require('./homePinController');
 const { getLessonAccess, getResourceAccess } = require('../utils/learningAccess');
 const { getOrCreateRecommendation, startRecommendation } = require('../services/childLessonRecommendationService');
@@ -632,14 +632,14 @@ async function getLesson(req, res, next) {
               qr.total_points,
               qr.submitted_at as result_submitted_at,
               COALESCE(ROUND((qr.score / NULLIF(qr.total_points, 0)) * 100), 0)::int as percentage,
-              (qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6)) as is_passed,
+              (qr.id IS NOT NULL AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100)) as is_passed,
               (CASE
-                WHEN qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6) THEN 'completed'
+                WHEN qr.id IS NOT NULL AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100) THEN 'completed'
                 WHEN qr.id IS NOT NULL THEN 'failed'
                 ELSE COALESCE(sqa.status, 'not_started')
                END) as quiz_status,
-              (qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6)) as is_completed,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa_c WHERE sqa_c.quiz_id = q.id AND sqa_c.student_id = $2 AND sqa_c.status IN ('completed', 'failed', 'submitted')) as attempt_count
+              (qr.id IS NOT NULL AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100)) as is_completed,
+              (SELECT COUNT(*)::int FROM quiz_results qr_c WHERE qr_c.quiz_id = q.id AND qr_c.student_id = $2) as attempt_count
        FROM quizzes q
        LEFT JOIN LATERAL (
          SELECT id, score, total_points, submitted_at
@@ -942,14 +942,14 @@ async function getQuiz(req, res, next) {
     }
 
     const quiz = quizRes.rows[0];
-    if (quiz.grade_level_id !== child.grade_level_id) {
+    if (String(quiz.grade_level_id) !== String(child.grade_level_id)) {
       return res.status(403).json({ error: 'Access denied' });
     }
 
     const quizAccess = await getResourceAccess(child.id, 'quiz', quizId);
     if (quizAccess.isLocked) {
       return res.status(403).json({
-        error: 'This quiz is locked. Complete the previous required step first.',
+        error: 'Complete all required lesson steps before taking this quiz.',
         code: 'RESOURCE_LOCKED',
       });
     }
@@ -965,14 +965,14 @@ async function getQuiz(req, res, next) {
 
     // Fetch previous results for this child
     const prevRes = await query(
-      `SELECT * FROM quiz_results WHERE quiz_id = $1 AND student_id = $2 ORDER BY submitted_at DESC LIMIT 1`,
+      `SELECT * FROM quiz_results WHERE quiz_id = $1 AND student_id = $2 ORDER BY submitted_at DESC, id DESC LIMIT 1`,
       [quizId, child.id]
     );
 
     // Completed attempts count
     const countRes = await query(
-      `SELECT COUNT(*)::int as cnt FROM student_quiz_attempts 
-       WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted')`,
+      `SELECT COUNT(*)::int as cnt FROM quiz_results
+       WHERE student_id = $1 AND quiz_id = $2`,
       [child.id, quizId]
     );
 
@@ -1025,7 +1025,7 @@ async function submitQuiz(req, res, next) {
     const quizAccess = await getResourceAccess(child.id, 'quiz', quizId);
     if (quizAccess.isLocked) {
       return res.status(403).json({
-        error: 'This quiz is locked. Complete the previous required step first.',
+        error: 'Complete all required lesson steps before submitting this quiz.',
         code: 'RESOURCE_LOCKED',
       });
     }
@@ -1068,62 +1068,56 @@ async function submitQuiz(req, res, next) {
     const passThreshold = first.passing_score ? Number(first.passing_score) : 60;
     const isPassed = percentage >= passThreshold;
 
-    // Store in quiz_results
-    const resultRes = await query(
-      `INSERT INTO quiz_results (quiz_id, student_id, score, total_points, answers, percentage, is_passed, passing_score, submitted_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
-       RETURNING *`,
-      [quizId, child.id, score, totalPoints, JSON.stringify(answers || {}), percentage, isPassed, first.passing_score ? Number(first.passing_score) : null]
-    );
+    const client = await pool.connect();
+    let resultRow;
+    let attemptNumber;
+    try {
+      await client.query('BEGIN');
 
-    // Update active in_progress attempt or insert new attempt if none found
-    const activeAttempt = await query(
-      `SELECT id, attempt_number FROM student_quiz_attempts
-       WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
-       ORDER BY started_at DESC LIMIT 1`,
-      [child.id, quizId]
-    );
+      const activeAttempt = await client.query(
+        `SELECT id, attempt_number FROM student_quiz_attempts
+         WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
+         ORDER BY started_at DESC LIMIT 1 FOR UPDATE`,
+        [child.id, quizId]
+      );
+      if (activeAttempt.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'There is no active attempt for this quiz. Start the quiz before submitting.',
+          code: 'NO_ACTIVE_QUIZ_ATTEMPT',
+        });
+      }
 
-    let attemptNumber = 1;
-    if (activeAttempt.rows.length > 0) {
       attemptNumber = activeAttempt.rows[0].attempt_number;
-      await query(
+      const resultRes = await client.query(
+        `INSERT INTO quiz_results (quiz_id, student_id, score, total_points, answers, percentage, is_passed, passing_score, submitted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+         RETURNING *`,
+        [quizId, child.id, score, totalPoints, JSON.stringify(answers || {}), percentage, isPassed, first.passing_score ? Number(first.passing_score) : null]
+      );
+
+      await client.query(
         `UPDATE student_quiz_attempts
          SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,
              submitted_at = now(), completed_at = now()
-         WHERE id = $6`,
+         WHERE id = $6 AND status = 'in_progress'`,
         [
           isPassed ? 'completed' : 'failed',
           score,
           totalPoints,
           percentage,
           isPassed,
-          activeAttempt.rows[0].id
+          activeAttempt.rows[0].id,
         ]
       );
-    } else {
-      const prevAttempts = await query(
-        `SELECT COALESCE(MAX(attempt_number), 0) + 1 as next_attempt
-         FROM student_quiz_attempts WHERE student_id = $1 AND quiz_id = $2`,
-        [child.id, quizId]
-      );
-      attemptNumber = prevAttempts.rows[0]?.next_attempt || 1;
-      await query(
-        `INSERT INTO student_quiz_attempts (
-          student_id, quiz_id, attempt_number, status, score, total_points,
-          percentage, passed, started_at, submitted_at, completed_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), now())`,
-        [
-          child.id,
-          quizId,
-          attemptNumber,
-          isPassed ? 'completed' : 'failed',
-          score,
-          totalPoints,
-          percentage,
-          isPassed,
-        ]
-      );
+
+      await client.query('COMMIT');
+      resultRow = resultRes.rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
 
     // Update lesson progress
@@ -1134,7 +1128,7 @@ async function submitQuiz(req, res, next) {
 
     res.json({
       success: true,
-      result: resultRes.rows[0],
+      result: resultRow,
       score,
       total_points: totalPoints,
       percentage,
@@ -1497,7 +1491,7 @@ async function startQuiz(req, res, next) {
     const startAccess = await getResourceAccess(child.id, 'quiz', quizId);
     if (startAccess.isLocked) {
       return res.status(403).json({
-        error: 'This quiz is locked. Complete the previous required step first.',
+        error: 'Complete all required lesson steps before taking this quiz.',
         code: 'RESOURCE_LOCKED',
       });
     }
@@ -1528,8 +1522,8 @@ async function startQuiz(req, res, next) {
     const attemptLimit = quizCheck.rows[0]?.attempt_limit;
 
     const countRes = await query(
-      `SELECT COUNT(*)::int as cnt FROM student_quiz_attempts 
-       WHERE student_id = $1 AND quiz_id = $2 AND status IN ('completed', 'failed', 'submitted')`,
+      `SELECT COUNT(*)::int as cnt FROM quiz_results
+       WHERE student_id = $1 AND quiz_id = $2`,
       [child.id, quizId]
     );
     const completedAttempts = countRes.rows[0]?.cnt || 0;
@@ -1611,8 +1605,8 @@ async function getLessonProgress(req, res, next) {
       ),
       query(
         `SELECT q.id, q.title,
-                (qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6)) as is_completed,
-                (qr.id IS NOT NULL AND qr.score >= (qr.total_points * 0.6)) as passed,
+                (qr.id IS NOT NULL AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100)) as is_completed,
+                (qr.id IS NOT NULL AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100)) as passed,
                 qr.score, qr.total_points
          FROM quizzes q
          LEFT JOIN LATERAL (
@@ -1699,7 +1693,7 @@ async function updateLessonProgress(studentId, courseId, lessonId) {
       query(
         `SELECT DISTINCT q.id FROM quizzes q
          JOIN quiz_results qr ON qr.quiz_id = q.id AND qr.student_id = $1
-         WHERE q.lesson_id = $2 AND (qr.score >= (qr.total_points * 0.6))`,
+         WHERE q.lesson_id = $2 AND qr.score >= (qr.total_points * COALESCE(q.passing_score, 60) / 100)`,
         [studentId, lessonId]
       ),
     ]);
@@ -2064,14 +2058,21 @@ async function listAllQuizzes(req, res, next) {
     const result = await query(
       `SELECT DISTINCT ON (q.id) q.*, l.id as lesson_id, l.title as lesson_title,
               c.id as course_id, c.title as course_title,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted')) as attempt_count,
-              (SELECT COUNT(*)::int FROM student_quiz_attempts sqa WHERE sqa.quiz_id = q.id AND sqa.student_id = $1 AND sqa.status IN ('completed', 'failed', 'submitted')) as attempts,
-              (SELECT MAX(qr.score) FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1) as best_score,
-              (SELECT total_points FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1 ORDER BY score DESC LIMIT 1) as best_total_points,
-              (SELECT qr.score >= (qr.total_points * 0.6) FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1 ORDER BY qr.submitted_at DESC LIMIT 1) as is_passed
+              (SELECT COUNT(*)::int FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1) as attempt_count,
+              (SELECT COUNT(*)::int FROM quiz_results qr WHERE qr.quiz_id = q.id AND qr.student_id = $1) as attempts,
+              latest_result.score as latest_score,
+              latest_result.total_points as latest_total_points,
+              (latest_result.score >= latest_result.total_points * COALESCE(q.passing_score, 60) / 100) as is_passed
        FROM quizzes q
        JOIN lessons l ON l.id = q.lesson_id
        JOIN courses c ON c.id = l.course_id
+       LEFT JOIN LATERAL (
+         SELECT qr.score, qr.total_points
+         FROM quiz_results qr
+         WHERE qr.quiz_id = q.id AND qr.student_id = $1
+         ORDER BY qr.submitted_at DESC, qr.id DESC
+         LIMIT 1
+       ) latest_result ON TRUE
        WHERE c.grade_level_id = $2 AND c.status = 'published' AND (q.status IN ('active', 'published') OR q.status IS NULL)
        ORDER BY q.id, c.created_at DESC, l.order_index ASC, q.created_at ASC`,
       [child.id, child.grade_level_id]

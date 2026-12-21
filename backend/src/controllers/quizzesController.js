@@ -3,7 +3,7 @@ const { getInstructorIdForUser } = require('../utils/roleHelpers');
 const { canReadCourse, canManageCourse, canManageLesson } = require('../utils/courseAccess');
 const { upsertLessonProgress } = require('../utils/progress');
 const { gradeAnswer } = require('../utils/quizGrading');
-const { getLessonAccess } = require('../utils/learningAccess');
+const { getLessonAccess, getResourceAccess } = require('../utils/learningAccess');
 
 async function assertLessonOwnership(req, res, lessonId) {
   const lessonCheck = await query('SELECT id FROM lessons WHERE id = $1', [lessonId]);
@@ -482,6 +482,10 @@ const { id } = req.params;
     const lessonAccess = await getLessonAccess(studentId, quiz.lesson_id);
     if (!lessonAccess.exists) return res.status(404).json({ error: 'Quiz not found' });
     if (lessonAccess.isLocked) return res.status(403).json({ error: 'Complete the previous lesson before submitting this quiz' });
+    const quizAccess = await getResourceAccess(studentId, 'quiz', id);
+    if (quizAccess.isLocked) {
+      return res.status(403).json({ error: 'Complete all required lesson steps before submitting this quiz' });
+    }
 
     const questionsResult = await query(
       'SELECT id, question_type, options, correct_answer, points FROM quiz_questions WHERE quiz_id = $1',

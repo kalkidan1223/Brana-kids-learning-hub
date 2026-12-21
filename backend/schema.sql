@@ -212,7 +212,8 @@ CREATE TABLE quizzes (
     title           VARCHAR(200) NOT NULL,
     description     TEXT,
     time_limit_seconds INT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_quizzes_lesson ON quizzes(lesson_id);
 
@@ -296,6 +297,8 @@ CREATE TABLE progress (
 );
 CREATE INDEX idx_progress_student ON progress(student_id);
 CREATE INDEX idx_progress_course ON progress(course_id);
+CREATE UNIQUE INDEX idx_progress_course_level_unique
+    ON progress(student_id, course_id) WHERE lesson_id IS NULL;
 
 -- Optional: attendance (referenced as an optional AI input signal)
 CREATE TABLE attendance (

@@ -116,9 +116,9 @@ export default function ChildQuizzes() {
                         </span>
                       )}
 
-                      {q.best_score != null && (
+                      {q.latest_score != null && (
                         <span className="px-2.5 py-1 bg-amber-50 border border-amber-200 text-amber-900 rounded-full">
-                          ⭐ ከፍተኛ: {Number(q.best_score)}
+                          ⭐ Latest: {Number(q.latest_score)}
                         </span>
                       )}
                     </div>

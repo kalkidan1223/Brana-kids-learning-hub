@@ -263,7 +263,9 @@ export default function BasicChildLessonExperience({
                 <div key={r.id || idx} className="flex items-center">
                   <button
                     type="button"
+                    disabled={r.is_locked}
                     onClick={() => {
+                      if (r.is_locked) return;
                       setActivityAnswer(null);
                       setActivityFeedback(null);
                       setCurrentIndex(idx);
@@ -273,11 +275,13 @@ export default function BasicChildLessonExperience({
                         ? 'bg-amber-400 text-amber-950 scale-110 shadow-lg ring-4 ring-amber-200 -translate-y-1'
                         : isDone
                         ? 'bg-emerald-500 text-white shadow-md'
+                        : r.is_locked
+                        ? 'bg-slate-100 border-2 border-slate-200 text-slate-400 cursor-not-allowed'
                         : 'bg-white border-2 border-indigo-200 text-slate-600 hover:border-indigo-400'
                     }`}
-                    title={r.title}
+                    title={r.is_locked ? 'Complete all required lesson steps before taking the quiz' : r.title}
                   >
-                    <span>{icon}</span>
+                    <span>{r.is_locked ? '🔒' : icon}</span>
 
                     {/* Mascot marker hopping on active step */}
                     {isCurrent && (
@@ -372,8 +376,15 @@ export default function BasicChildLessonExperience({
 
             {/* Content Renderer by Resource Type */}
             <div className="pt-2">
-              {/* 1. LEARNING CARD (Character, Number, Vocabulary, or Picture Card) */}
-              {currentResource?.content?.metadata?.card_type ||
+              {currentResource?.is_locked ? (
+                <div className="mx-auto max-w-xl rounded-3xl border-2 border-amber-300 bg-amber-50 p-8 text-center">
+                  <div className="text-5xl" aria-hidden="true">🔒</div>
+                  <h3 className="mt-3 text-xl font-black text-amber-950">Finish the lesson steps first</h3>
+                  <p className="mt-2 text-sm font-semibold text-amber-900">
+                    Complete all required videos, materials, and activities before taking this quiz.
+                  </p>
+                </div>
+              ) : currentResource?.content?.metadata?.card_type ||
               currentResource?.content?.metadata?.symbol ||
               currentResource?.content?.metadata?.number ||
               currentResource?.content?.metadata?.word ? (

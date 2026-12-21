@@ -59,6 +59,8 @@ export default function ChildLessonDetail() {
       
       // Transform legacy format to new format
       const { lesson, materials = [], videos = [], activities = [], quizzes = [] } = response.data;
+      const quizIsLocked = [...videos, ...materials, ...activities]
+        .some((resource) => !resource.is_completed);
       
       // Create pseudo-resources for the legacy format
       const resources = [
@@ -104,7 +106,7 @@ export default function ChildLessonDetail() {
           is_required: true,
           status: q.is_completed ? 'completed' : 'not_started',
           progress_percentage: 0,
-          is_locked: false
+          is_locked: quizIsLocked
         }))
       ];
       

@@ -275,8 +275,8 @@ export default function InstructorQuizzes() {
                         <p className="text-[10px] text-slate-500 font-medium">Pass Goal</p>
                       </div>
                       <div className="bg-slate-50 rounded-xl p-2">
-                        <span className="text-sm font-bold text-slate-800">{q.attempt_count || 0}</span>
-                        <p className="text-[10px] text-slate-500 font-medium">Attempts</p>
+                        <span className="text-sm font-bold text-slate-800">{q.attempt_limit ?? '∞'}</span>
+                        <p className="text-[10px] text-slate-500 font-medium">Attempts Allowed</p>
                       </div>
                       <div className="bg-emerald-50 rounded-xl p-2 text-emerald-700">
                         <span className="text-sm font-bold">{q.avg_percentage || 0}%</span>
@@ -287,7 +287,7 @@ export default function InstructorQuizzes() {
 
                   <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
                     <span className="text-xs text-slate-400 font-medium">
-                      {q.passed_count || 0} Passed
+                      {q.attempt_count || 0} total submissions · {q.passed_count || 0} passed
                     </span>
 
                     <div className="flex items-center gap-2">

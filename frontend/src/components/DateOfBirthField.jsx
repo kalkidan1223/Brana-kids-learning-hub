@@ -17,6 +17,8 @@ export default function DateOfBirthField({
   onChange,
   label = 'Date of Birth',
   required = false,
+  minAge,
+  maxAge,
   accentColor = 'emerald', // 'emerald' | 'blue'
   size = 'normal', // 'normal' | 'compact'
   className = '',
@@ -34,6 +36,16 @@ export default function DateOfBirthField({
 
   const selectedEtYear = Number(et.year);
   const selectedEtMonth = Number(et.month);
+  const shiftDateByYears = (years) => {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCFullYear(date.getUTCFullYear() + years);
+    return date.toISOString().slice(0, 10);
+  };
+  const minDate = Number.isFinite(maxAge) ? shiftDateByYears(-maxAge) : undefined;
+  const maxDate = Number.isFinite(minAge) ? shiftDateByYears(-minAge) : undefined;
+  const minEtYear = minDate ? gregorianISOToEthiopian(minDate)?.year : 1;
+  const maxEtYear = maxDate ? gregorianISOToEthiopian(maxDate)?.year : gregorianISOToEthiopian(new Date().toISOString().slice(0, 10))?.year;
 
   // Pagume (month 13) strictly has 5 days in a common year, 6 in a leap year (never 30!).
   // When year is not yet entered, default to max 6 so the dropdown never overflows to 30.
@@ -66,7 +78,9 @@ export default function DateOfBirthField({
       setEt(next);
 
       if (isValidEthiopianDate(year, month, day)) {
-        onChange(ethiopianToGregorianISO(year, month, day));
+        const iso = ethiopianToGregorianISO(year, month, day);
+        if ((!minDate || iso >= minDate) && (!maxDate || iso <= maxDate)) onChange(iso);
+        else onChange('');
       } else {
         onChange('');
       }
@@ -162,8 +176,8 @@ export default function DateOfBirthField({
               <input
                 type="number"
                 inputMode="numeric"
-                min="1980"
-                max="2030"
+                min={minEtYear}
+                max={maxEtYear}
                 placeholder="ዓመት (Year)"
                 value={et.year}
                 onChange={updateEthiopian('year')}
@@ -188,6 +202,8 @@ export default function DateOfBirthField({
           <input
             type="date"
             required={required}
+            min={minDate}
+            max={maxDate}
             value={value || ''}
             onChange={(e) => onChange(e.target.value)}
             className={fieldClass}
@@ -205,6 +221,9 @@ export default function DateOfBirthField({
             {calendar === 'ethiopian' ? gregorianPreview : ethiopianPreview}
           </span>
         </div>
+      )}
+      {Number.isFinite(minAge) && Number.isFinite(maxAge) && (
+        <p className="mt-1 text-[11px] text-slate-600">Age must be between {minAge} and {maxAge} years.</p>
       )}
     </div>
   );

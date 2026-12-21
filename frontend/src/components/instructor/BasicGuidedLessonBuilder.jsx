@@ -38,6 +38,16 @@ const PRACTICE_TYPES = [
   { id: 'math_ops',        label: 'Math (+, -, ×, ÷)',        icon: '➕', desc: 'Visual addition, subtraction, multiplication & division' },
 ];
 
+const GUIDED_QUIZ_TYPES = [
+  { value: 'mcq', label: 'Multiple Choice', icon: '📝' },
+  { value: 'true_false', label: 'True / False', icon: '✓' },
+  { value: 'fill_in_the_blank', label: 'Fill in the Blank', icon: '✏️' },
+  { value: 'matching', label: 'Matching', icon: '🔗' },
+  { value: 'short_answer', label: 'Short Answer', icon: '💬' },
+  { value: 'picture', label: 'Picture Question', icon: '🖼️' },
+  { value: 'audio', label: 'Audio Question', icon: '🎵' },
+];
+
 function move(arr, idx, dir) {
   const next = idx + dir;
   if (next < 0 || next >= arr.length) return arr;
@@ -544,8 +554,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
     title: '',
     description: '',
     learning_objectives: '',
+    prerequisites: '',
+    teacher_notes: '',
+    instructions: '',
     estimated_duration_minutes: 15,
     order_index: 0,
+    difficulty_level: 'beginner',
   });
 
   // ── Step 2: Content Blocks ───────────────────────────────────────────────
@@ -562,8 +576,17 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
     },
   ]);
 
-  // ── Step 3: Practice Activities ──────────────────────────────────────────
+  // ── Step 4: Activities and Practice ─────────────────────────────────────
   const [practiceBlocks, setPracticeBlocks] = useState([]);
+  const [materialBlocks, setMaterialBlocks] = useState([]);
+  const [quiz, setQuiz] = useState({
+    title: '', description: '', instructions: '', time_limit_minutes: '',
+    attempt_limit: '1', passing_score: '', max_score: '',
+    shuffle_questions: false, show_result_immediately: true, status: 'active', questions: [],
+  });
+  const [quizDraft, setQuizDraft] = useState({ question_text: '', question_type: 'mcq', options: ['', '', '', ''], correct_answer: '', explanation: '', points: 1, media_url: '', pairs: [{ question: '', answer: '' }, { question: '', answer: '' }] });
+  const [quizPreviewOpen, setQuizPreviewOpen] = useState(false);
+  const [editingQuizQuestion, setEditingQuizQuestion] = useState(false);
 
   // ── Fidel, English, Math & Science Pickers ─────────────────────────────
   const [fidelPickerOpen, setFidelPickerOpen] = useState(false);
@@ -576,6 +599,63 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
   const [selectedTargetBlockId, setSelectedTargetBlockId] = useState(null);
 
   const selectedCourse = courses.find((c) => String(c.course_id) === String(info.course_id));
+
+  const validateLearningContent = () => {
+    if (contentBlocks.length === 0) return 'Add at least one learning content block before continuing.';
+    const incomplete = contentBlocks.find((block) => {
+      if (block.block_type === 'fidel_family') return !(block.forms || []).some((form) => form.symbol || form.word);
+      if (block.block_type === 'card') return !(block.symbol?.trim() || block.word?.trim());
+      if (block.block_type === 'text') return !block.content?.trim();
+      if (block.block_type === 'audio') return !(block.audio_url?.trim() || block.transcript?.trim());
+      if (block.block_type === 'video') return !block.video_url?.trim();
+      if (block.block_type === 'image') return !(block.file_url?.trim() || block.caption?.trim());
+      return false;
+    });
+    if (!incomplete) return null;
+    const label = CONTENT_TYPES.find((type) => type.id === incomplete.block_type)?.label || 'Learning Card';
+    return `Complete or remove the ${label} block before continuing.`;
+  };
+
+  const validateQuiz = () => {
+    if ((quiz.title.trim() && quiz.questions.length === 0) || (!quiz.title.trim() && quiz.questions.length > 0)) {
+      return 'Add a quiz title and at least one question, or clear the quiz title to skip it.';
+    }
+    if (quiz.time_limit_minutes && Number(quiz.time_limit_minutes) < 1) return 'Time limit must be at least one minute.';
+    if (!Number.isInteger(Number(quiz.attempt_limit)) || Number(quiz.attempt_limit) < 1) return 'Attempts allowed must be a whole number of at least one.';
+    if (quiz.passing_score !== '' && (Number(quiz.passing_score) < 0 || Number(quiz.passing_score) > 100)) return 'Passing score must be between 0 and 100 percent.';
+    if (quiz.max_score !== '' && Number(quiz.max_score) < 1) return 'Maximum score must be at least one.';
+    return null;
+  };
+
+  const saveQuizQuestionDraft = () => {
+    const base = { ...quizDraft, question_text: quizDraft.question_text.trim(), points: Number(quizDraft.points) || 1 };
+    if (!base.question_text) return setError('Enter the question text first.');
+    if (base.question_type === 'mcq') {
+      const options = base.options.map((option) => option.trim()).filter(Boolean);
+      if (options.length < 2 || !options.includes(base.correct_answer)) return setError('Add at least two choices and select the correct answer.');
+      base.options = options;
+    } else if (base.question_type === 'true_false') {
+      if (!['true', 'false'].includes(base.correct_answer)) return setError('Choose whether the correct answer is True or False.');
+      base.options = undefined;
+    } else if (base.question_type === 'matching') {
+      const pairs = base.pairs.filter((pair) => pair.question.trim() && pair.answer.trim()).map((pair) => ({ question: pair.question.trim(), answer: pair.answer.trim() }));
+      if (pairs.length < 2) return setError('Add at least two complete matching pairs.');
+      base.options = { pairs };
+      base.correct_answer = JSON.stringify(pairs.map((_, index) => index));
+    } else {
+      if (!base.correct_answer.trim()) return setError('Enter the expected correct answer.');
+      base.options = undefined;
+      if (['picture', 'audio'].includes(base.question_type) && !base.media_url.trim()) return setError('Add a media URL for this question.');
+    }
+    if (editingQuizQuestion) {
+      setQuiz((state) => ({ ...state, questions: state.questions.map((question, index) => index === editingQuizQuestion.index ? base : question) }));
+      setEditingQuizQuestion(false);
+    } else {
+      setQuiz((state) => ({ ...state, questions: [...state.questions, base] }));
+    }
+    setQuizDraft({ question_text: '', question_type: 'mcq', options: ['', '', '', ''], correct_answer: '', explanation: '', points: 1, media_url: '', pairs: [{ question: '', answer: '' }, { question: '', answer: '' }] });
+    setError('');
+  };
 
   // Speech helper for live audio test inside the builder
   const speakWord = (text) => {
@@ -596,6 +676,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
     if (type === 'audio') return setContentBlocks(prev => [...prev, { ...base, title: 'Listen & Repeat', audio_url: '', transcript: '' }]);
     if (type === 'video') return setContentBlocks(prev => [...prev, { ...base, title: 'Fun Video', video_url: '', instructions: '' }]);
     if (type === 'image') return setContentBlocks(prev => [...prev, { ...base, title: 'Picture', file_url: '', caption: '' }]);
+    if (type === 'material') return setContentBlocks(prev => [...prev, { ...base, title: 'Lesson Material', material_type: 'pdf', file_url: '', description: '' }]);
   };
   const removeContentBlock = (id) => setContentBlocks(prev => prev.filter(b => b.id !== id));
   const updateContentBlock = (id, field, value) =>
@@ -953,6 +1034,14 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         });
       }
     });
+    materialBlocks.forEach((material) => {
+      if (!material.file_url) return;
+      res.push({
+        id: material.id, resource_type: 'material', title: material.title || 'Lesson Material',
+        description: material.description || '', status: 'not_started',
+        content: { material_type: material.type || 'pdf', file_url: material.file_url, text_content: material.description || '' },
+      });
+    });
     practiceBlocks.forEach((p) => {
       res.push({
         id: p.id, resource_type: 'activity',
@@ -1009,10 +1098,13 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         title: info.title.trim(),
         description: info.description.trim() || null,
         learning_objectives: info.learning_objectives.trim() || null,
+        prerequisites: info.prerequisites.trim() || null,
+        teacher_notes: info.teacher_notes.trim() || null,
+        instructions: info.instructions.trim() || null,
         estimated_duration_minutes: Number(info.estimated_duration_minutes) || 15,
         order_index: Number(info.order_index) || 0,
         status,
-        difficulty_level: 'beginner',
+        difficulty_level: info.difficulty_level,
       });
       const lesson = lessonData.lesson;
 
@@ -1063,7 +1155,18 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         }
       }
 
-      // 3. Create practice activities
+      // 3. Save attached materials and files
+      for (const material of materialBlocks) {
+        if (!material.title.trim() || !material.file_url.trim()) continue;
+        await axiosClient.post(`/lessons/${lesson.id}/materials`, {
+          title: material.title.trim(),
+          description: material.description.trim() || null,
+          type: material.type,
+          file_url: material.file_url.trim(),
+        });
+      }
+
+      // 4. Create practice activities
       for (const p of practiceBlocks) {
         const config = {
           question: p.question || p.instructions,
@@ -1104,6 +1207,32 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         });
       }
 
+      if (quiz.title.trim() && quiz.questions.length > 0) {
+        const { data: quizData } = await axiosClient.post(`/lessons/${lesson.id}/quizzes`, {
+          title: quiz.title.trim(),
+          description: quiz.description.trim() || null,
+          instructions: quiz.instructions.trim() || null,
+          time_limit_seconds: quiz.time_limit_minutes ? Math.round(Number(quiz.time_limit_minutes) * 60) : null,
+          attempt_limit: Number(quiz.attempt_limit) || 1,
+          passing_score: quiz.passing_score === '' ? null : Number(quiz.passing_score),
+          max_score: quiz.max_score === '' ? null : Number(quiz.max_score),
+          shuffle_questions: quiz.shuffle_questions,
+          show_result_immediately: quiz.show_result_immediately,
+          status: status === 'inactive' ? 'inactive' : quiz.status,
+        });
+        await axiosClient.put(`/quizzes/${quizData.quiz.id}/questions`, {
+          questions: quiz.questions.map((q) => ({
+            question_text: q.question_text,
+            question_type: q.question_type,
+            options: q.options || undefined,
+            correct_answer: q.correct_answer,
+            points: Number(q.points) || 1,
+            explanation: q.explanation || null,
+            question_config: q.media_url ? { media_url: q.media_url } : null,
+          })),
+        });
+      }
+
       navigate(`/instructor/courses/${lesson.course_id}/lessons/${lesson.id}`);
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to save lesson and content');
@@ -1138,7 +1267,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <span className="inline-block bg-white/20 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2">
-              Guided Lesson Builder · Basic Levels (KG1 – Grade 2)
+              Guided Lesson Builder · All Grade Levels
             </span>
             <h2 className="text-2xl sm:text-3xl font-black drop-shadow-sm">Create an Interactive Child Lesson</h2>
             <p className="text-white/90 text-sm mt-1">Build a visual learning experience step by step.</p>
@@ -1149,13 +1278,15 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             </button>
           )}
         </div>
-        <div className="mt-6 grid grid-cols-5 gap-2 text-center text-xs font-bold">
+        <div className="mt-6 grid grid-cols-2 gap-2 text-center text-[10px] font-bold sm:grid-cols-4 lg:grid-cols-7">
           {[
             { n: 1, label: '1 · Info' },
-            { n: 2, label: '2 · Content' },
-            { n: 3, label: '3 · Practice' },
-            { n: 4, label: '4 · Preview' },
-            { n: 5, label: '5 · Publish' },
+            { n: 2, label: '2 · Learning Content' },
+            { n: 3, label: '3 · Materials & Files' },
+            { n: 4, label: '4 · Activities & Practice' },
+            { n: 5, label: '5 · Quizzes & Checks' },
+            { n: 6, label: '6 · Preview' },
+            { n: 7, label: '7 · Publish' },
           ].map((s) => (
             <button key={s.n} onClick={() => setStep(s.n)}
               className={`py-2 rounded-xl transition flex flex-col items-center gap-1 ${step === s.n ? 'bg-white text-orange-600 shadow-lg font-black scale-105' : step > s.n ? 'bg-white/30 text-white hover:bg-white/40' : 'bg-black/10 text-white/60 hover:bg-black/20'}`}>
@@ -1234,11 +1365,37 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                 className="w-full rounded-xl border border-slate-300 p-3 text-sm text-slate-700 focus:ring-2 focus:ring-orange-400 focus:outline-none" />
             </div>
 
+            <div className="space-y-2 md:col-span-2">
+              <label className="text-xs font-bold text-slate-700 uppercase">Prerequisites</label>
+              <textarea rows={2} value={info.prerequisites} onChange={(e) => setInfo({ ...info, prerequisites: e.target.value })}
+                placeholder="What should students know before starting? (optional)"
+                className="w-full rounded-xl border border-slate-300 p-3 text-sm text-slate-700 focus:ring-2 focus:ring-orange-400 focus:outline-none" />
+            </div>
+            <div className="space-y-2 md:col-span-2">
+              <label className="text-xs font-bold text-slate-700 uppercase">Teacher Notes</label>
+              <textarea rows={2} value={info.teacher_notes} onChange={(e) => setInfo({ ...info, teacher_notes: e.target.value })}
+                placeholder="Private planning notes for the instructor (optional)"
+                className="w-full rounded-xl border border-slate-300 p-3 text-sm text-slate-700 focus:ring-2 focus:ring-orange-400 focus:outline-none" />
+            </div>
+            <div className="space-y-2 md:col-span-2">
+              <label className="text-xs font-bold text-slate-700 uppercase">Lesson Instructions</label>
+              <textarea rows={3} value={info.instructions} onChange={(e) => setInfo({ ...info, instructions: e.target.value })}
+                placeholder="Step-by-step instructions for delivering this lesson (optional)"
+                className="w-full rounded-xl border border-slate-300 p-3 text-sm text-slate-700 focus:ring-2 focus:ring-orange-400 focus:outline-none" />
+            </div>
+
             <div className="space-y-2">
               <label className="text-xs font-bold text-slate-700 uppercase">Duration (minutes)</label>
-              <input type="number" min="5" max="60" value={info.estimated_duration_minutes}
+              <input type="number" min="1" value={info.estimated_duration_minutes}
                 onChange={(e) => setInfo({ ...info, estimated_duration_minutes: e.target.value })}
                 className="w-full rounded-xl border border-slate-300 p-3 text-sm font-semibold focus:ring-2 focus:ring-orange-400 focus:outline-none" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 uppercase">Difficulty</label>
+              <select value={info.difficulty_level} onChange={(e) => setInfo({ ...info, difficulty_level: e.target.value })}
+                className="w-full rounded-xl border border-slate-300 p-3 text-sm font-semibold focus:ring-2 focus:ring-orange-400 focus:outline-none">
+                <option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option>
+              </select>
             </div>
           </div>
 
@@ -1355,7 +1512,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3 pt-1">
               {CONTENT_TYPES.map((t) => {
                 const Icon = t.icon;
                 return (
@@ -1764,23 +1921,54 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
                     </div>
                   </div>
                 )}
+
               </div>
             ))}
           </div>
 
           <div className="flex justify-between pt-4 border-t border-slate-100">
             <NavBack to={1} />
-            <NavNext to={3} label="Next: Add Practice" />
+            <NavNext to={3} label="Next: Materials and Files" validate={validateLearningContent} />
           </div>
         </div>
       )}
 
-      {/* ── STEP 3: PRACTICE ACTIVITIES ─────────────────────────────────── */}
+      {/* ── STEP 3: MATERIALS AND FILES ─────────────────────────────────── */}
       {step === 3 && (
+        <div className="p-8 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-xl font-black text-slate-800">Step 3: Materials and Files</h3>
+              <p className="mt-1 text-sm text-slate-500">Attach worksheets, documents, presentations, audio, or other resources. This step is optional.</p>
+            </div>
+            <button type="button" onClick={() => setMaterialBlocks((items) => [...items, { id: `material-${Date.now()}`, title: '', description: '', type: 'pdf', file_url: '' }])} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"><MdAdd /> Add Material</button>
+          </div>
+          {materialBlocks.length === 0 && <div className="rounded-2xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-500"><p className="font-bold">No extra materials added</p><p className="mt-1 text-sm">Your learning cards, text, pictures, audio, and videos are already part of Step 2.</p></div>}
+          <div className="space-y-4">
+            {materialBlocks.map((material, index) => (
+              <div key={material.id} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
+                <div className="flex items-center justify-between"><h4 className="font-black text-slate-800">Material {index + 1}</h4><button type="button" onClick={() => setMaterialBlocks((items) => items.filter((item) => item.id !== material.id))} className="inline-flex items-center gap-1 text-sm font-bold text-rose-600"><MdDelete /> Remove</button></div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input value={material.title} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, title: e.target.value } : item))} placeholder="Material title" className="rounded-xl border border-slate-200 p-3 text-sm" />
+                  <select value={material.type} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, type: e.target.value } : item))} className="rounded-xl border border-slate-200 p-3 text-sm">
+                    {['pdf', 'document', 'presentation', 'image', 'audio', 'video', 'other'].map((type) => <option key={type} value={type}>{type.charAt(0).toUpperCase() + type.slice(1)}</option>)}
+                  </select>
+                  <div className="sm:col-span-2"><input value={material.file_url} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: e.target.value } : item))} placeholder="Paste resource URL or upload a file" className="mb-2 w-full rounded-xl border border-slate-200 p-3 text-sm" /><UploadButton accept="*/*" label="Upload File" onUploaded={(url) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, file_url: url } : item))} /></div>
+                  <textarea rows={2} value={material.description} onChange={(e) => setMaterialBlocks((items) => items.map((item) => item.id === material.id ? { ...item, description: e.target.value } : item))} placeholder="Description or instructions (optional)" className="rounded-xl border border-slate-200 p-3 text-sm sm:col-span-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-between border-t border-slate-100 pt-4"><NavBack to={2} label="Back to Learning Content" /><NavNext to={4} label="Next: Activities and Practice" validate={() => materialBlocks.some((item) => !item.title.trim() || !item.file_url.trim()) ? 'Each material needs both a title and a file or link.' : null} /></div>
+        </div>
+      )}
+
+      {/* ── STEP 4: PRACTICE ACTIVITIES ─────────────────────────────────── */}
+      {step === 4 && (
         <div className="p-8 space-y-6">
           <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-xl font-black text-slate-800">Step 3: Add Practice Activities</h3>
+              <h3 className="text-xl font-black text-slate-800">Step 4: Activities and Practice</h3>
               <p className="text-sm text-slate-500 mt-1">Optional but recommended. Practice is age-appropriate and fun, not an exam.</p>
             </div>
             <span className="text-xs font-bold bg-emerald-100 text-emerald-800 px-3 py-1.5 rounded-full">{practiceBlocks.length} Activit{practiceBlocks.length !== 1 ? 'ies' : 'y'}</span>
@@ -2340,24 +2528,84 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
           </div>
 
           <div className="flex justify-between pt-4 border-t border-slate-100">
-            <NavBack to={2} />
-            <NavNext to={4} label="Next: Live Child Preview" />
+            <NavBack to={3} label="Back to Materials" />
+            <NavNext to={5} label="Next: Quizzes and Checks" />
           </div>
         </div>
       )}
 
-      {/* ── STEP 4: PREVIEW ─────────────────────────────────────────────── */}
-      {step === 4 && (
+      {/* ── STEP 5: QUIZZES AND CHECKS ──────────────────────────────────── */}
+      {step === 5 && (
+        <div className="p-8 space-y-6">
+          <div className="border-b border-slate-100 pb-4">
+            <h3 className="text-xl font-black text-slate-800">Step 5: Quizzes and Checks</h3>
+            <p className="mt-1 text-sm text-slate-500">Add an optional multiple-choice knowledge check. Questions are saved as a quiz with this lesson.</p>
+          </div>
+          <section className="space-y-4 rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:p-6">
+            <h4 className="text-lg font-black text-slate-900">⚙️ Quiz Settings</h4>
+            <div className="space-y-3">
+              <label className="block text-xs font-bold text-slate-700">Quiz Title *</label>
+              <input required={quiz.questions.length > 0} value={quiz.title} onChange={(e) => setQuiz((q) => ({ ...q, title: e.target.value }))} placeholder="e.g. Letter A — Phonics Quiz" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" />
+            </div>
+            <div className="space-y-3">
+              <label className="block text-xs font-bold text-slate-700">Description</label>
+              <input value={quiz.description} onChange={(e) => setQuiz((q) => ({ ...q, description: e.target.value }))} placeholder="Brief description of the quiz" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" />
+            </div>
+            <div className="space-y-3">
+              <label className="block text-xs font-bold text-slate-700">Instructions for Students</label>
+              <textarea rows={3} value={quiz.instructions} onChange={(e) => setQuiz((q) => ({ ...q, instructions: e.target.value }))} placeholder="Read each question carefully and select the best answer." className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-2 text-xs font-bold text-slate-700">Time Limit (minutes)<input type="number" min="1" value={quiz.time_limit_minutes} onChange={(e) => setQuiz((q) => ({ ...q, time_limit_minutes: e.target.value }))} placeholder="e.g. 5" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+              <label className="space-y-2 text-xs font-bold text-slate-700">Attempts Allowed<input type="number" min="1" step="1" value={quiz.attempt_limit} onChange={(e) => setQuiz((q) => ({ ...q, attempt_limit: e.target.value }))} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+              <label className="space-y-2 text-xs font-bold text-slate-700">Passing Score (%)<input type="number" min="0" max="100" value={quiz.passing_score} onChange={(e) => setQuiz((q) => ({ ...q, passing_score: e.target.value }))} placeholder="e.g. 70" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+              <label className="space-y-2 text-xs font-bold text-slate-700">Max Score<input type="number" min="1" value={quiz.max_score} onChange={(e) => setQuiz((q) => ({ ...q, max_score: e.target.value }))} placeholder="Optional" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+            </div>
+            <div className="grid gap-3 rounded-xl bg-white p-4 sm:grid-cols-2">
+              <label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={quiz.shuffle_questions} onChange={(e) => setQuiz((q) => ({ ...q, shuffle_questions: e.target.checked }))} /> Shuffle Questions</label>
+              <label className="flex items-center gap-2 text-sm font-semibold text-slate-700"><input type="checkbox" checked={quiz.show_result_immediately} onChange={(e) => setQuiz((q) => ({ ...q, show_result_immediately: e.target.checked }))} /> Show Result Immediately</label>
+              <label className="space-y-2 text-xs font-bold text-slate-700 sm:col-span-2">Status<select value={quiz.status} onChange={(e) => setQuiz((q) => ({ ...q, status: e.target.value }))} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal"><option value="active">Published</option><option value="inactive">Draft</option></select></label>
+            </div>
+          </section>
+          <section className="space-y-5 rounded-2xl border border-blue-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h4 className="text-lg font-black text-slate-900">📝 Questions ({quiz.questions.length}) <span className="ml-2 text-sm font-normal text-slate-500">— Added below, saved with the quiz</span></h4>
+              <button type="button" onClick={() => setQuizPreviewOpen((open) => !open)} className="rounded-xl bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-700">{quizPreviewOpen ? 'Hide Preview' : '👁 Preview'}</button>
+            </div>
+            {quiz.questions.length === 0 ? <div className="rounded-2xl border-2 border-dashed border-slate-300 p-8 text-center"><div className="text-4xl">📝</div><p className="mt-2 font-semibold text-slate-700">No questions yet</p><p className="mt-1 text-sm text-slate-500">Write your first question below to get started.</p></div> : <ol className="space-y-2">{quiz.questions.map((question, index) => <li key={`${index}-${question.question_text}`} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"><span className="min-w-0"><strong>{index + 1}.</strong> {question.question_text}<span className="ml-2 text-xs text-slate-500">{GUIDED_QUIZ_TYPES.find((type) => type.value === question.question_type)?.label}</span></span><div className="flex shrink-0 gap-2"><button type="button" onClick={() => { setQuizDraft({ ...question, options: Array.isArray(question.options) ? question.options : ['', '', '', ''], pairs: question.options?.pairs || [{ question: '', answer: '' }, { question: '', answer: '' }] }); setEditingQuizQuestion({ index }); }} className="text-xs font-bold text-indigo-700">Edit</button><button type="button" onClick={() => setQuiz((state) => ({ ...state, questions: state.questions.filter((_, i) => i !== index) }))} className="text-xs font-bold text-rose-600">Remove</button></div></li>)}</ol>}
+            {quizPreviewOpen && quiz.questions.length > 0 && <div className="space-y-3 rounded-xl bg-indigo-50 p-4"><h5 className="font-black text-indigo-950">{quiz.title || 'Quiz Preview'}</h5>{quiz.questions.map((question, index) => <div key={`preview-${index}`} className="rounded-lg bg-white p-3 text-sm"><p className="font-bold">{index + 1}. {question.question_text}</p>{question.question_type === 'mcq' && <ul className="mt-2 grid gap-1 sm:grid-cols-2">{question.options.map((option) => <li key={option} className={`rounded px-2 py-1 ${option === question.correct_answer ? 'bg-emerald-50 font-semibold text-emerald-800' : 'bg-slate-50'}`}>{option}</li>)}</ul>}{question.question_type === 'true_false' && <p className="mt-2 text-slate-600">True / False</p>}{question.question_type === 'matching' && <ul className="mt-2 space-y-1">{question.options.pairs.map((pair) => <li key={pair.question} className="text-slate-700">{pair.question} ↔ {pair.answer}</li>)}</ul>}{question.media_url && <a className="mt-2 inline-block text-indigo-600 underline" href={question.media_url} target="_blank" rel="noreferrer">Open question media</a>}</div>)}</div>}
+          </section>
+
+          <section className="space-y-4 rounded-2xl border border-blue-200 bg-blue-50/60 p-5">
+            <h4 className="flex items-center gap-2 text-lg font-black text-slate-900"><MdAdd className="text-indigo-600" /> {editingQuizQuestion ? 'Edit Question' : 'Add New Question'}</h4>
+            <label className="block text-xs font-bold text-slate-700">Question Type</label>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {GUIDED_QUIZ_TYPES.map((type) => <button key={type.value} type="button" onClick={() => setQuizDraft((draft) => ({ ...draft, question_type: type.value, correct_answer: type.value === 'true_false' ? '' : draft.correct_answer }))} className={`flex min-h-20 flex-col items-center justify-center gap-1 rounded-xl border-2 p-2 text-center text-xs font-bold ${quizDraft.question_type === type.value ? 'border-blue-500 bg-blue-500 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-blue-300'}`}><span className="text-xl">{type.icon}</span>{type.label}</button>)}
+            </div>
+            <label className="block space-y-2 text-xs font-bold text-slate-700">Question Text *<textarea rows={2} value={quizDraft.question_text} onChange={(e) => setQuizDraft((draft) => ({ ...draft, question_text: e.target.value }))} placeholder="Write the question here" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+            {quizDraft.question_type === 'mcq' && <div className="space-y-2"><p className="text-xs font-bold text-slate-700">Answer Choices · select the correct answer</p>{quizDraft.options.map((option, index) => <label key={index} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><input type="radio" name="guided-quiz-answer" checked={quizDraft.correct_answer === option && Boolean(option)} disabled={!option} onChange={() => setQuizDraft((draft) => ({ ...draft, correct_answer: option }))} /><input value={option} onChange={(e) => setQuizDraft((draft) => { const options = [...draft.options]; const old = options[index]; options[index] = e.target.value; return { ...draft, options, correct_answer: draft.correct_answer === old ? e.target.value : draft.correct_answer }; })} placeholder={`Choice ${index + 1}`} className="min-w-0 flex-1 border-0 p-2 text-sm focus:outline-none" /></label>)}</div>}
+            {quizDraft.question_type === 'true_false' && <div className="flex gap-4">{['true', 'false'].map((answer) => <label key={answer} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold capitalize"><input type="radio" name="guided-true-false" checked={quizDraft.correct_answer === answer} onChange={() => setQuizDraft((draft) => ({ ...draft, correct_answer: answer }))} />{answer}</label>)}</div>}
+            {quizDraft.question_type === 'matching' && <div className="space-y-2"><p className="text-xs font-bold text-slate-700">Matching pairs (at least two)</p>{quizDraft.pairs.map((pair, index) => <div key={index} className="grid gap-2 sm:grid-cols-2"><input value={pair.question} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, question: e.target.value } : item) }))} placeholder={`Left item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" /><input value={pair.answer} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, answer: e.target.value } : item) }))} placeholder={`Match for item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" /></div>)}<button type="button" onClick={() => setQuizDraft((draft) => ({ ...draft, pairs: [...draft.pairs, { question: '', answer: '' }] }))} className="text-xs font-bold text-indigo-700">+ Add Pair</button></div>}
+            {['fill_in_the_blank', 'short_answer', 'picture', 'audio'].includes(quizDraft.question_type) && <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-bold text-slate-700">Expected Answer *<input value={quizDraft.correct_answer} onChange={(e) => setQuizDraft((draft) => ({ ...draft, correct_answer: e.target.value }))} placeholder="Correct answer" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>{['picture', 'audio'].includes(quizDraft.question_type) && <div className="space-y-2"><label className="block text-xs font-bold text-slate-700">Media URL or Upload *</label><input value={quizDraft.media_url} onChange={(e) => setQuizDraft((draft) => ({ ...draft, media_url: e.target.value }))} placeholder="Paste image or audio URL" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" /><UploadButton accept={quizDraft.question_type === 'picture' ? 'image/*' : 'audio/*'} label={quizDraft.question_type === 'picture' ? 'Upload Picture' : 'Upload Audio'} onUploaded={(url) => setQuizDraft((draft) => ({ ...draft, media_url: url }))} /></div>}</div>}
+            <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-bold text-slate-700">Points<input type="number" min="1" value={quizDraft.points} onChange={(e) => setQuizDraft((draft) => ({ ...draft, points: e.target.value }))} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label><label className="block space-y-2 text-xs font-bold text-slate-700">Explanation (optional)<input value={quizDraft.explanation} onChange={(e) => setQuizDraft((draft) => ({ ...draft, explanation: e.target.value }))} placeholder="Explain the answer" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label></div>
+            <button type="button" onClick={saveQuizQuestionDraft} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"><MdAdd /> {editingQuizQuestion ? 'Update Question' : 'Add Question'}</button>
+          </section>
+          <div className="flex justify-between border-t border-slate-100 pt-4"><NavBack to={4} label="Back to Activities" /><NavNext to={6} label="Next: Preview" validate={validateQuiz} /></div>
+        </div>
+      )}
+
+      {/* ── STEP 6: PREVIEW ─────────────────────────────────────────────── */}
+      {step === 6 && (
         <div className="p-8 space-y-6">
           <div className="border-b border-slate-100 pb-4 flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h3 className="text-xl font-black text-slate-800">Step 4: Live Child Preview</h3>
+              <h3 className="text-xl font-black text-slate-800">Step 6: Preview</h3>
               <p className="text-sm text-slate-500 mt-1">See the lesson exactly as the child will experience it.</p>
             </div>
             <span className="bg-amber-100 text-amber-900 px-3 py-1 rounded-full text-xs font-black">Interactive Test Mode</span>
           </div>
 
-          {contentBlocks.length === 0 && practiceBlocks.length === 0 ? (
+          {contentBlocks.length === 0 && materialBlocks.every((item) => !item.file_url) && practiceBlocks.length === 0 && quiz.questions.length === 0 ? (
             <div className="rounded-2xl border-2 border-dashed border-slate-200 p-10 text-center text-slate-400">
               <p className="text-4xl mb-2">🎨</p>
               <p className="font-semibold">No content yet. Go back to Step 2 to add learning blocks.</p>
@@ -2380,18 +2628,28 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
             </div>
           )}
 
+          {quiz.questions.length > 0 && (
+            <section className="rounded-2xl border border-indigo-200 bg-indigo-50 p-5">
+              <h4 className="font-black text-indigo-950">Quiz preview: {quiz.title || 'Untitled quiz'}</h4>
+              {quiz.description && <p className="mt-1 text-sm text-indigo-800">{quiz.description}</p>}
+              {quiz.instructions && <p className="mt-1 text-sm text-indigo-800">{quiz.instructions}</p>}
+              <p className="mt-2 text-xs text-indigo-800">{quiz.time_limit_minutes ? `${quiz.time_limit_minutes} minute limit · ` : ''}{quiz.attempt_limit} attempt(s) · {quiz.shuffle_questions ? 'questions shuffled · ' : ''}{quiz.show_result_immediately ? 'results shown immediately' : 'results held for review'}</p>
+              <ol className="mt-3 space-y-3">{quiz.questions.map((q, index) => <li key={`${index}-${q.question_text}`} className="rounded-xl bg-white p-3 text-sm"><p className="font-bold">{index + 1}. {q.question_text}</p>{q.question_type === 'mcq' && <ul className="mt-2 grid gap-1 sm:grid-cols-2">{q.options.map((option) => <li key={option} className={`rounded-lg px-2 py-1 ${option === q.correct_answer ? 'bg-emerald-50 font-semibold text-emerald-800' : 'bg-slate-50 text-slate-700'}`}>{option}{option === q.correct_answer ? ' · Correct answer' : ''}</li>)}</ul>}{q.question_type === 'true_false' && <p className="mt-2 text-slate-600">True / False · Answer: {q.correct_answer}</p>}{q.question_type === 'matching' && <ul className="mt-2 space-y-1">{q.options.pairs.map((pair) => <li key={pair.question}>{pair.question} ↔ {pair.answer}</li>)}</ul>}{['fill_in_the_blank', 'short_answer'].includes(q.question_type) && <p className="mt-2 text-slate-600">Expected answer: {q.correct_answer}</p>}{q.media_url && <a className="mt-2 inline-block text-indigo-600 underline" href={q.media_url} target="_blank" rel="noreferrer">Open question media</a>}</li>)}</ol>
+            </section>
+          )}
+
           <div className="flex justify-between pt-4 border-t border-slate-100">
-            <NavBack to={3} label="Back to Practice" />
-            <NavNext to={5} label="Looks Great: Save & Publish" />
+            <NavBack to={5} label="Back to Quizzes and Checks" />
+            <NavNext to={7} label="Looks Great: Publish" />
           </div>
         </div>
       )}
 
-      {/* ── STEP 5: SAVE & PUBLISH ──────────────────────────────────────── */}
-      {step === 5 && (
+      {/* ── STEP 7: SAVE & PUBLISH ──────────────────────────────────────── */}
+      {step === 7 && (
         <div className="p-8 space-y-6">
           <div className="border-b border-slate-100 pb-4">
-            <h3 className="text-xl font-black text-slate-800">Step 5: Save & Publish</h3>
+            <h3 className="text-xl font-black text-slate-800">Step 7: Publish</h3>
             <p className="text-sm text-slate-500 mt-1">Everything will be saved to the database and linked to the child portal.</p>
           </div>
 
@@ -2401,8 +2659,10 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
               {[
                 { label: 'Content Blocks', value: contentBlocks.length, color: 'orange' },
                 { label: 'Practice Activities', value: practiceBlocks.length, color: 'emerald' },
+                { label: 'Quiz Questions', value: quiz.questions.length, color: 'purple' },
+                { label: 'File Materials', value: materialBlocks.filter((item) => item.file_url).length, color: 'blue' },
                 { label: 'Duration', value: `${info.estimated_duration_minutes}m`, color: 'indigo' },
-                { label: 'Total Steps', value: contentBlocks.length + practiceBlocks.length, color: 'amber' },
+                { label: 'Total Steps', value: contentBlocks.length + practiceBlocks.length + quiz.questions.length, color: 'amber' },
               ].map((s) => (
                 <div key={s.label} className="bg-white p-4 rounded-xl border border-slate-200">
                   <span className={`block text-2xl font-black text-${s.color}-600`}>{s.value}</span>
@@ -2433,7 +2693,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, courses = []
           </div>
 
           <div className="flex justify-between pt-4 border-t border-slate-100">
-            <NavBack to={4} label="Back to Preview" />
+            <NavBack to={6} label="Back to Preview" />
             <button onClick={handleSaveAndPublish} disabled={saving}
               className="inline-flex items-center gap-2 px-8 py-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-base rounded-xl shadow-lg hover:scale-105 transition disabled:opacity-50">
               <MdSave className="text-xl" />

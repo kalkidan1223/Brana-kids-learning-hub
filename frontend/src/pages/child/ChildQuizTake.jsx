@@ -55,7 +55,7 @@ export default function ChildQuizTake() {
   // Timer
   const [timeLeft, setTimeLeft] = useState(null);
   const timerRef = useRef(null);
-  const startAttemptRef = useRef(false);
+  const quizRequestInProgressRef = useRef(false);
 
   useEffect(() => {
     fetchQuiz();
@@ -101,6 +101,8 @@ export default function ChildQuizTake() {
 
   // Start the quiz
   const handleStartQuiz = async () => {
+    if (quizRequestInProgressRef.current) return;
+    quizRequestInProgressRef.current = true;
     try {
       setError('');
       setSubmitting(true);
@@ -131,6 +133,7 @@ export default function ChildQuizTake() {
     } catch (err) {
       setError(err.response?.data?.error || 'ፈተናውን ማስጀመር አልተቻለም / Could not start quiz');
     } finally {
+      quizRequestInProgressRef.current = false;
       setSubmitting(false);
     }
   };
@@ -178,6 +181,8 @@ export default function ChildQuizTake() {
   };
 
   const doSubmit = async (autoSubmit = false) => {
+    if (quizRequestInProgressRef.current) return;
+    quizRequestInProgressRef.current = true;
     setSubmitting(true);
     setError('');
     if (timerRef.current) clearInterval(timerRef.current);
@@ -219,6 +224,7 @@ export default function ChildQuizTake() {
     } catch (err) {
       setError(err.response?.data?.error || 'ፈተናውን ማስገባት አልተቻለም / Failed to submit quiz. Please try again!');
     } finally {
+      quizRequestInProgressRef.current = false;
       setSubmitting(false);
     }
   };
@@ -363,6 +369,12 @@ export default function ChildQuizTake() {
                 <span className="text-lg font-black text-green-700">{prevPct}%</span>
               </div>
             </div>
+          )}
+
+          {quizMeta.attempt_limit && quizMeta.can_attempt && (
+            <p className="text-sm font-bold text-indigo-700">
+              {quizMeta.attempt_count} of {quizMeta.attempt_limit} attempts used · {quizMeta.attempt_limit - quizMeta.attempt_count} remaining
+            </p>
           )}
 
           {error && (

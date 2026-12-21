@@ -116,7 +116,7 @@ export default function ChildProfile() {
           </div>
           <button
             onClick={() => {
-              if (!isEditing && (user?.role === 'student' || user?.role === 'parent')) {
+              if (!isEditing && user?.role === 'parent') {
                 setParentPinAction('account');
               } else {
                 setIsEditing(!isEditing);
@@ -176,8 +176,8 @@ export default function ChildProfile() {
 
       <button
         onClick={() => {
-          if (user?.role === 'student' || user?.role === 'parent') setParentPinAction('logout');
-          else logout();
+          if (user?.role === 'parent') setParentPinAction('logout');
+          else logout({ fromChildPortal: true });
         }}
         className="w-full px-6 py-4 bg-gradient-to-r from-red-500 to-red-600 text-white rounded-2xl font-bold text-lg hover:from-red-600 hover:to-red-700 transition"
       >

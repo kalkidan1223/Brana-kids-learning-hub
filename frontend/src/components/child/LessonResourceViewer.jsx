@@ -67,13 +67,14 @@ function useGenuineWatch(resourceId, onCompleted) {
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
-  const send = useCallback(async (from, to, current, duration) => {
+  const send = useCallback(async (from, to, current, duration, ended = false) => {
     if (!(to >= from)) return;
     try {
       const { data } = await axiosClient.post(`/child/learning/progress/video/${resourceId}`, {
         current_position_seconds: current,
         duration_seconds: duration,
         position: { from, to },
+        ended,
       });
       if (data?.progress) {
         setProgress(data.progress);
@@ -99,19 +100,19 @@ function useGenuineWatch(resourceId, onCompleted) {
     }
   }, [send]);
 
-  const flush = useCallback((current, duration) => {
+  const flush = useCallback((current, duration, ended = false) => {
     const start = accStartRef.current;
     accStartRef.current = null;
     if (!Number.isFinite(current) || !Number.isFinite(duration) || duration <= 0) return;
     if (start != null) {
       const delta = current - start;
       if (delta > 0 && delta <= 15) {
-        send(start, current, current, duration);
+        send(start, current, current, duration, ended);
         return;
       }
     }
     if (current > 0) {
-      send(current, current, current, duration);
+      send(current, current, current, duration, ended);
     }
   }, [send]);
 
@@ -191,10 +192,10 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
     if (v.duration > 0) tick(v.currentTime, v.duration, !v.paused);
   };
 
-  const handleNativePauseOrEnd = (e) => {
+  const handleNativePauseOrEnd = (e, ended = false) => {
     const v = e.target;
     if (v.duration > 0) {
-      flush(v.currentTime, v.duration);
+      flush(v.currentTime, v.duration, ended);
     } else {
       reset();
     }
@@ -219,6 +220,10 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
         events: {
           onStateChange: (event) => {
             if (event.data === 1) {
+              const player = ytPlayerRef.current;
+              if (player && typeof player.getCurrentTime === 'function') {
+                tick(player.getCurrentTime(), player.getDuration(), true);
+              }
               if (ytTimerRef.current) clearInterval(ytTimerRef.current);
               ytTimerRef.current = setInterval(() => {
                 const player = ytPlayerRef.current;
@@ -232,7 +237,7 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
               }
               const player = ytPlayerRef.current;
               if ((event.data === 2 || event.data === 0) && player && typeof player.getCurrentTime === 'function') {
-                flush(player.getCurrentTime(), player.getDuration());
+                flush(player.getCurrentTime(), player.getDuration(), event.data === 0);
               } else {
                 reset();
               }
@@ -258,7 +263,7 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
         player.destroy();
       }
     };
-  }, [isYouTube, resourceId, videoData?.resource?.video_url]);
+  }, [isYouTube, resourceId, videoData?.resource?.video_url, tick, flush, reset]);
 
   // --- Vimeo player (real playback time via the Vimeo Player SDK) ---
   const vimeoPlayerRef = useRef(null);
@@ -284,14 +289,22 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
         }, 3000);
       });
       player.on('pause', () => { if (vimeoTimerRef.current) { clearInterval(vimeoTimerRef.current); vimeoTimerRef.current = null; } reset(); });
-      player.on('ended', () => { if (vimeoTimerRef.current) { clearInterval(vimeoTimerRef.current); vimeoTimerRef.current = null; } reset(); });
+      player.on('ended', async () => {
+        if (vimeoTimerRef.current) { clearInterval(vimeoTimerRef.current); vimeoTimerRef.current = null; }
+        try {
+          const [current, duration] = await Promise.all([player.getCurrentTime(), player.getDuration()]);
+          flush(current, duration, true);
+        } catch (e) {
+          reset();
+        }
+      });
     };
     document.head.appendChild(script);
     return () => {
       cancelled = true;
       if (vimeoTimerRef.current) clearInterval(vimeoTimerRef.current);
     };
-  }, [isVimeo, resourceId, videoData?.resource?.video_url]);
+  }, [isVimeo, resourceId, videoData?.resource?.video_url, flush, reset]);
 
   if (loading) {
     return <div className="text-center py-8"><div className="text-4xl animate-bounce">📺</div></div>;
@@ -325,7 +338,7 @@ export function VideoResourceViewer({ resourceId, onCompleted }) {
               onLoadedMetadata={handleNativeLoadedMetadata}
               onTimeUpdate={handleNativeTimeUpdate}
               onPause={handleNativePauseOrEnd}
-              onEnded={handleNativePauseOrEnd}
+              onEnded={(e) => handleNativePauseOrEnd(e, true)}
               onSeeking={reset}
             >
               Your browser does not support the video tag.

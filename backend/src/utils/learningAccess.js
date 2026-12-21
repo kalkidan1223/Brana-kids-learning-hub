@@ -121,9 +121,8 @@ async function getLessonAccess(studentId, lessonId) {
 /**
  * Access state for a concrete resource instance.
  * Returns { exists, lessonId, courseId, lessonResourceId, isLocked }.
- * A resource is locked when its lesson is locked, or when an earlier required
- * resource in the same lesson is not yet completed. Optional resources are
- * never locked.
+ * A resource is locked when its lesson is locked. Quizzes also wait until all
+ * required non-quiz resources in the lesson are completed.
  */
 async function getResourceAccess(studentId, resourceType, resourceId) {
   const table = RESOURCE_TABLES[resourceType];
@@ -148,21 +147,46 @@ async function getResourceAccess(studentId, resourceType, resourceId) {
     return { exists: true, lessonId, courseId, lessonResourceId: null, isLocked: true };
   }
 
+  if (resourceType === 'quiz') {
+    await ensureLessonResources(lessonId);
+  }
+
   const lrRes = await query(
     `SELECT id FROM lesson_resources
      WHERE lesson_id = $1 AND resource_type = $2 AND resource_id = $3`,
     [lessonId, resourceType, resourceId]
   );
 
-  // Resources are gated ONLY by their lesson, never by their position inside
-  // the lesson: every video / material / activity / quiz in an open lesson is
-  // accessible, in any order the child likes.
+  let hasIncompleteLessonWork = false;
+  if (resourceType === 'quiz') {
+    const prerequisiteRes = await query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM lesson_resources lr
+         LEFT JOIN student_resource_progress srp
+           ON srp.lesson_resource_id = lr.id AND srp.student_id = $1
+         WHERE lr.lesson_id = $2
+           AND lr.is_required = TRUE
+           AND lr.resource_type <> 'quiz'
+           AND srp.status IS DISTINCT FROM 'completed'
+           AND (
+             (lr.resource_type = 'material' AND EXISTS (SELECT 1 FROM learning_materials x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+             (lr.resource_type = 'video' AND EXISTS (SELECT 1 FROM videos x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
+             (lr.resource_type = 'activity' AND EXISTS (SELECT 1 FROM activities x WHERE x.id = lr.resource_id AND x.status IN ('active', 'published'))) OR
+             lr.resource_type NOT IN ('material', 'video', 'activity', 'quiz')
+           )
+       ) AS has_incomplete_work`,
+      [studentId, lessonId]
+    );
+    hasIncompleteLessonWork = prerequisiteRes.rows[0]?.has_incomplete_work === true;
+  }
+
   return {
     exists: true,
     lessonId,
     courseId,
     lessonResourceId: lrRes.rows[0]?.id || null,
-    isLocked: false,
+    isLocked: hasIncompleteLessonWork,
   };
 }
 

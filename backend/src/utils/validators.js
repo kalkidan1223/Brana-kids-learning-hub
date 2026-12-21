@@ -36,6 +36,10 @@ function validateRegisterParent(body, isGoogle = false) {
     if (today.getUTCMonth() < birth.getUTCMonth() ||
       (today.getUTCMonth() === birth.getUTCMonth() && today.getUTCDate() < birth.getUTCDate())) age -= 1;
     if (age < 18) errors.push('a parent must be at least 18 years old');
+    if (age > 60) errors.push('a parent must be 60 years old or younger');
+  }
+  if (!['male', 'female'].includes(String(body.gender || '').toLowerCase())) {
+    errors.push('gender must be male or female');
   }
   const relationship = String(body.relationship_to_child || '').toLowerCase();
   if (['sibling', 'brother', 'sister', 'relative', 'other'].includes(relationship)) {

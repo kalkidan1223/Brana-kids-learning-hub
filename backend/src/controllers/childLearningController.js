@@ -145,6 +145,57 @@ async function updateLessonProgress(client, studentId, lessonId) {
       updated_at = now()`,
     [studentId, lessonId, lessonStatus, progressPercentage, completedRequired, totalRequired]
   );
+
+  const lessonResult = await client.query(
+    'SELECT course_id FROM lessons WHERE id = $1',
+    [lessonId]
+  );
+  const courseId = lessonResult.rows[0]?.course_id;
+  if (!courseId) throw new Error(`Cannot update progress for missing lesson ${lessonId}`);
+
+  await client.query(
+    `INSERT INTO progress (
+       student_id, course_id, lesson_id, status, completion_percentage, last_accessed_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, now(), now())
+     ON CONFLICT (student_id, course_id, lesson_id)
+     DO UPDATE SET
+       status = $4,
+       completion_percentage = $5,
+       last_accessed_at = now(),
+       updated_at = now()`,
+    [studentId, courseId, lessonId, lessonStatus, progressPercentage]
+  );
+
+  const courseProgressResult = await client.query(
+    `SELECT COUNT(DISTINCT l.id)::int AS total,
+            COUNT(DISTINCT l.id) FILTER (WHERE slp.status = 'completed')::int AS completed
+     FROM lessons l
+     LEFT JOIN student_lesson_progress slp
+       ON slp.lesson_id = l.id AND slp.student_id = $1
+     WHERE l.course_id = $2`,
+    [studentId, courseId]
+  );
+  const totalLessons = courseProgressResult.rows[0]?.total || 0;
+  if (totalLessons > 0) {
+    const completedLessons = courseProgressResult.rows[0]?.completed || 0;
+    const coursePercentage = Math.min(100, Math.round((completedLessons / totalLessons) * 100));
+    const courseStatus = coursePercentage >= 100
+      ? 'completed'
+      : coursePercentage > 0 ? 'in_progress' : 'not_started';
+
+    await client.query(
+      `INSERT INTO progress (
+         student_id, course_id, lesson_id, status, completion_percentage, last_accessed_at, updated_at
+       ) VALUES ($1, $2, NULL, $3, $4, now(), now())
+       ON CONFLICT (student_id, course_id) WHERE lesson_id IS NULL
+       DO UPDATE SET
+         status = $3,
+         completion_percentage = $4,
+         last_accessed_at = now(),
+         updated_at = now()`,
+      [studentId, courseId, courseStatus, coursePercentage]
+    );
+  }
   
   // If lesson just completed, check for achievements
   if (isCompleted) {
@@ -505,9 +556,9 @@ async function getLessonJourney(req, res, next) {
        ORDER BY
          CASE
            WHEN lr.resource_type = 'video' THEN 10
-           WHEN lr.resource_type = 'material' AND LOWER(COALESCE(lm.type, '')) = 'audio' THEN 20
-           WHEN lr.resource_type = 'material' AND (LOWER(COALESCE(lm.type, '')) = 'pdf' OR lm.file_url ILIKE '%.pdf%') THEN 30
-           WHEN lr.resource_type = 'activity' AND LOWER(COALESCE(a.activity_type, '')) = 'practice' THEN 40
+           WHEN lr.resource_type = 'material' AND LOWER(COALESCE(lm.type::text, '')) = 'audio' THEN 20
+           WHEN lr.resource_type = 'material' AND (LOWER(COALESCE(lm.type::text, '')) = 'pdf' OR lm.file_url ILIKE '%.pdf%') THEN 30
+           WHEN lr.resource_type = 'activity' AND LOWER(COALESCE(a.activity_type::text, '')) = 'practice' THEN 40
            WHEN lr.resource_type = 'activity' THEN 50
            WHEN lr.resource_type = 'quiz' THEN 60
            WHEN lr.resource_type = 'material' THEN 35
@@ -540,9 +591,16 @@ async function getLessonJourney(req, res, next) {
       }
     }
     
+    const hasIncompleteRequiredLessonWork = resourcesResult.rows.some((resource) =>
+      resource.is_required &&
+      resource.resource_type !== 'quiz' &&
+      resource.progress_status !== 'completed' &&
+      resource.submission_status !== 'graded'
+    );
+
     const resources = resourcesResult.rows.map((resource) => {
       const status = resource.progress_status || (resource.submission_status === 'graded' ? 'completed' : 'not_started');
-      const isLocked = false;
+      const isLocked = resource.resource_type === 'quiz' && hasIncompleteRequiredLessonWork;
       
       return {
         id: resource.id,
@@ -683,7 +741,9 @@ async function getResourceDetail(req, res, next) {
     }
     if (resourceAccess.isLocked) {
       return res.status(403).json({
-        error: 'This step is locked. Complete the previous required step first.',
+        error: resourceType === 'quiz'
+          ? 'Complete all required lesson steps before taking this quiz.'
+          : 'This step is locked. Complete the previous required step first.',
         code: 'RESOURCE_LOCKED',
       });
     }
@@ -903,7 +963,7 @@ async function updateVideoProgress(req, res, next) {
     }
     
     const { videoId } = req.params;
-    const { current_position_seconds, duration_seconds, interval, position } = req.body;
+    const { current_position_seconds, duration_seconds, interval, position, ended = false } = req.body;
 
     // The child must be allowed to reach this video at all.
     const access = await getResourceAccess(studentId, 'video', videoId);
@@ -947,10 +1007,17 @@ async function updateVideoProgress(req, res, next) {
       [studentId, videoId]
     );
     const uniqueWatched = mergeWatchIntervals(intervalsRes.rows);
-    const watchPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
-    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration * requiredThreshold / 100);
-    const status = isCompleted ? 'completed' : uniqueWatched > 0 ? 'in_progress' : 'not_started';
     const lastPosition = Math.round(Number(current_position_seconds ?? to) || 0);
+    const trackedWatchPct = Math.min(100, Math.floor((uniqueWatched / effectiveDuration) * 100));
+    // Player polling can miss a small amount at the start/end; only credit it
+    // when playback ended naturally at the end and at least 98% was verified.
+    const endedWithinTrackingTolerance = ended === true &&
+      lastPosition >= effectiveDuration - 1 &&
+      trackedWatchPct >= 98;
+    const isCompleted = uniqueWatched >= Math.max(1, effectiveDuration * requiredThreshold / 100) ||
+      endedWithinTrackingTolerance;
+    const watchPct = endedWithinTrackingTolerance ? 100 : trackedWatchPct;
+    const status = isCompleted ? 'completed' : uniqueWatched > 0 ? 'in_progress' : 'not_started';
 
     const client = await pool.connect();
     try {
@@ -1466,13 +1533,24 @@ async function startLearningSession(req, res, next) {
       return res.status(403).json({ error: 'Student access required' });
     }
     
-    const { course_id, lesson_id } = req.body;
-    
+    const lessonId = Number(req.body?.lesson_id);
+    if (!Number.isInteger(lessonId) || lessonId <= 0) {
+      return res.status(400).json({ error: 'A valid lesson_id is required' });
+    }
+
     const result = await query(
-      'INSERT INTO learning_sessions (student_id, course_id, lesson_id) VALUES ($1, $2, $3) RETURNING id',
-      [studentId, course_id || null, lesson_id || null]
+      `INSERT INTO learning_sessions (student_id, course_id, lesson_id)
+       SELECT $1, l.course_id, l.id
+       FROM lessons l
+       WHERE l.id = $2
+       RETURNING id`,
+      [studentId, lessonId]
     );
-    
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Lesson not found' });
+    }
+
     res.json({ session_id: result.rows[0].id });
   } catch (err) {
     next(err);

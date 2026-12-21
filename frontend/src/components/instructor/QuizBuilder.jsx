@@ -1284,8 +1284,8 @@ export default function QuizBuilder({ open, onClose, lessonId, quiz, onSaved }) 
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              {/* Question Text - Hide for matching type */}
-              {questionForm.question_type !== 'matching' && questionForm.question_type !== 'mcq' && (
+              {/* Matching questions provide their prompts in the pairs below. */}
+              {questionForm.question_type !== 'matching' && (
                 <div className="sm:col-span-2">
                   <label className="block text-sm font-bold text-gray-700 mb-2">Question Text *</label>
                   <textarea

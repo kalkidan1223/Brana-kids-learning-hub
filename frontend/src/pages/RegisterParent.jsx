@@ -163,6 +163,7 @@ export default function RegisterParent() {
       if (!form.gender) errs.push('Gender is required');
       if (!form.date_of_birth) errs.push('Date of birth is required');
       if (age !== null && age < 18) errs.push('A parent must be at least 18 years old');
+      if (age !== null && age > 60) errs.push('A parent must be 60 years old or younger');
       if (!form.nationality) errs.push('Nationality is required');
       if (!form.phone || !/^\d{10,15}$/.test(form.phone)) errs.push('Phone number must be 10-15 digits');
       if (form.alt_phone && !/^\d{10,15}$/.test(form.alt_phone)) errs.push('Alt phone must be 10-15 digits');
@@ -346,14 +347,18 @@ export default function RegisterParent() {
                     <input required placeholder="Last Name *" value={form.last_name} onChange={update('last_name')} className="rounded-xl border-2 border-slate-200 py-3 px-4 focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-100" />
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <select required value={form.gender} onChange={update('gender')} className="self-end rounded-xl border-2 border-slate-200 py-3 px-4 focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-100">
-                      <option value="">Gender *</option>
-                      <option value="male">Male</option>
-                      <option value="female">Female</option>
-                      <option value="other">Other</option>
-                    </select>
+                    <label className="self-end space-y-1 text-sm font-medium text-slate-700">
+                      <span>Gender *</span>
+                      <select required value={form.gender} onChange={update('gender')} className="block w-full rounded-xl border-2 border-slate-200 py-3 px-4 focus:border-emerald-400 focus:outline-none focus:ring-4 focus:ring-emerald-100">
+                        <option value="" disabled hidden>Select gender</option>
+                        <option value="male">Male</option>
+                        <option value="female">Female</option>
+                      </select>
+                    </label>
                     <DateOfBirthField
                       required
+                      minAge={18}
+                      maxAge={60}
                       value={form.date_of_birth}
                       onChange={(iso) => setForm((f) => ({ ...f, date_of_birth: iso }))}
                     />

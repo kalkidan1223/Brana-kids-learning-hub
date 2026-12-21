@@ -18,17 +18,17 @@ router.post('/register/parent', authRegistrationController.registerParent);
 router.post('/register/instructor', authRegistrationController.registerInstructor);
 router.post('/login', authController.login);
 router.post('/refresh', authController.refresh);
-router.post('/logout', requireAuth, requireParentPinApproval('logout'), authController.logout);
+router.post('/logout', requireAuth, requireParentPinApproval('logout', ['parent']), authController.logout);
 router.post(
   '/child/logout',
   requireAuth,
   authorize('student', 'parent'),
-  requireParentPinApproval('logout', ['student', 'parent']),
+  requireParentPinApproval('logout', ['parent']),
   authController.logout
 );
 router.get('/me', requireAuth, authController.me);
-router.post('/change-password', requireAuth, requireParentPinApproval('account'), accountController.changePassword);
-router.post('/profile-image', requireAuth, requireParentPinApproval('account'), accountController.uploadProfileImage);
+router.post('/change-password', requireAuth, requireParentPinApproval('account', ['parent']), accountController.changePassword);
+router.post('/profile-image', requireAuth, requireParentPinApproval('account', ['parent']), accountController.uploadProfileImage);
 router.post(
   '/parent-pin/verify',
   requireAuth,

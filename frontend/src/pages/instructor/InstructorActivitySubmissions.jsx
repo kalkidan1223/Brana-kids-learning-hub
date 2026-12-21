@@ -19,6 +19,7 @@ import {
 } from 'react-icons/md';
 import InstructorLayout from '../../components/InstructorLayout';
 import axiosClient from '../../api/axiosClient';
+import { resolveFileUrl } from '../../utils/fileUrl';
 
 const ACTIVITY_TYPE_EMOJIS = {
   letter_tracing: '🔤',
@@ -496,12 +497,12 @@ export default function InstructorActivitySubmissions() {
                             {/\.(jpg|jpeg|png|webp|gif)$/i.test(sub.submission_url) ? (
                               <div className="space-y-1">
                                 <img
-                                  src={sub.submission_url}
+                                  src={resolveFileUrl(sub.submission_url)}
                                   alt="Submission preview"
                                   className="rounded-xl border border-slate-200 max-h-44 object-cover shadow-sm"
                                 />
                                 <a
-                                  href={sub.submission_url}
+                                  href={resolveFileUrl(sub.submission_url)}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline font-bold"
@@ -514,11 +515,11 @@ export default function InstructorActivitySubmissions() {
                                 <p className="text-[11px] font-bold text-indigo-900 mb-1">
                                   🎧 Student Audio Recording:
                                 </p>
-                                <audio controls src={sub.submission_url} className="w-full h-8" />
+                                <audio controls src={resolveFileUrl(sub.submission_url)} className="w-full h-8" />
                               </div>
                             ) : (
                               <a
-                                href={sub.submission_url}
+                                href={resolveFileUrl(sub.submission_url)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition"
