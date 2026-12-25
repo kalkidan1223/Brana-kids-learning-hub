@@ -34,6 +34,7 @@ async function listReviewQueue(req, res, next) {
     const result = await query(
       `SELECT r.id, r.student_id, st.full_name AS student_name,
               r.recommendation_type, r.recommendation_basis, r.recommendation_scope,
+              r.recommendation_source,
               r.cohort_key, r.reason, r.evidence, r.suggested_content,
               r.topic_id, co.title AS topic_name, r.lesson_id,
               COALESCE(l.title, r.suggested_content->>'title') AS lesson_title,

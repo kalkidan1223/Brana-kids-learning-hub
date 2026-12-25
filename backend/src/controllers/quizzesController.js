@@ -2,7 +2,7 @@ const { query, pool } = require('../config/db');
 const { getInstructorIdForUser } = require('../utils/roleHelpers');
 const { canReadCourse, canManageCourse, canManageLesson } = require('../utils/courseAccess');
 const { upsertLessonProgress } = require('../utils/progress');
-const { gradeAnswer } = require('../utils/quizGrading');
+const { gradeAnswer, matchingScore } = require('../utils/quizGrading');
 const { getLessonAccess, getResourceAccess } = require('../utils/learningAccess');
 
 async function assertLessonOwnership(req, res, lessonId) {
@@ -541,9 +541,15 @@ const { id } = req.params;
     let score = 0;
     let totalPoints = 0;
     for (const q of questionsResult.rows) {
-      totalPoints += q.points;
-      if (gradeAnswer(q, answers[q.id])) {
-        score += q.points;
+      if (q.question_type === 'matching') {
+        const result = matchingScore(q, answers[q.id]);
+        // The configured points value applies to each matching row, so a
+        // matching group contributes one independently scored item per pair.
+        totalPoints += Number(q.points) * result.total;
+        score += Number(q.points) * result.correct;
+      } else {
+        totalPoints += Number(q.points);
+        if (gradeAnswer(q, answers[q.id])) score += Number(q.points);
       }
     }
 

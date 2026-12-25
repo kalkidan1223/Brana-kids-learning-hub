@@ -542,7 +542,23 @@ function MaterialResourceViewer({ resourceId, onCompleted }) {
           <p className="mt-3 text-center text-sm font-bold text-slate-600">Read every page here. Scrolling alone does not complete a page.</p>
         </div>}
 
-        {type === 'audio' && fileUrl && <audio controls className="w-full" src={fileUrl} onTimeUpdate={handleAudioTime} onPause={() => { lastTimeRef.current = 0; }} />}
+        {type === 'audio' && fileUrl && <audio
+          controls
+          className="w-full"
+          src={fileUrl}
+          onTimeUpdate={handleAudioTime}
+          onPause={() => {
+            if (listenedRef.current > reportedRef.current) {
+              reportedRef.current = listenedRef.current;
+              report({ reading_key: 'audio' });
+            }
+            lastTimeRef.current = 0;
+          }}
+          onEnded={() => {
+            report({ reading_key: 'audio' });
+            lastTimeRef.current = 0;
+          }}
+        />}
         {type === 'video' && fileUrl && <video controls className="w-full rounded-xl" src={fileUrl} />}
         {type === 'image' && fileUrl && <div ref={readerRef}><img src={fileUrl} alt={material.title || 'Learning illustration'} className="mx-auto max-h-[560px] rounded-xl border shadow-md" /></div>}
 

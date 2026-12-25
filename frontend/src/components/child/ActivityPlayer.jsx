@@ -260,8 +260,47 @@ function NameWritingPlayer({ activity, config, onSubmit }) {
 // ============================================
 // DRAG AND DROP PLAYER
 // ============================================
+function normalizeDragAndDropItems(config) {
+  const rawItems = Array.isArray(config?.items) ? config.items : [];
+
+  if (rawItems.some((item) => item && typeof item === 'object')) {
+    return rawItems
+      .map((item, index) => ({
+        ...item,
+        id: item.id ?? `item-${index}`,
+        draggable: String(item.draggable ?? '').trim(),
+        target: String(item.target ?? '').trim(),
+      }))
+      .filter((item) => item.draggable && item.target);
+  }
+
+  const itemTexts = rawItems
+    .map((item) => String(item ?? '').trim())
+    .filter(Boolean);
+  const correctOrder = Array.isArray(config?.correct_order)
+    ? config.correct_order.map((item) => String(item ?? '').trim()).filter(Boolean)
+    : [];
+  const hasValidOrder = correctOrder.length === itemTexts.length
+    && correctOrder.every((item) => itemTexts.includes(item));
+  const sequence = hasValidOrder ? correctOrder : itemTexts;
+  const positionByItem = new Map();
+
+  sequence.forEach((item, index) => {
+    if (!positionByItem.has(item)) positionByItem.set(item, String(index + 1));
+  });
+
+  return itemTexts.map((item, index) => ({
+    id: `item-${index}`,
+    draggable: item,
+    target: positionByItem.get(item) || String(index + 1),
+  }));
+}
+
 function DragAndDropPlayer({ activity, config, onSubmit }) {
-  const items = config?.items || [];
+  const items = useMemo(
+    () => normalizeDragAndDropItems(config),
+    [config?.items, config?.correct_order]
+  );
   const answerItems = useMemo(() => {
     const shuffled = items.map((item, index) => ({ item, index }));
     for (let i = shuffled.length - 1; i > 0; i -= 1) {

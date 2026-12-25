@@ -40,6 +40,19 @@ const PRACTICE_TYPES = [
   { id: 'letter_tracing',  label: 'Write / Trace Sequence',   icon: '✏️', desc: 'Trace letters (ሀ, ሁ, ሂ...) or numbers in order' },
   { id: 'counting',        label: 'Counting Practice',        icon: '🔢', desc: 'Count items and pick the right number' },
   { id: 'multiple_choice', label: 'Multiple Choice',          icon: '❓', desc: 'Fun question with 4 answer options' },
+  { id: 'true_false',      label: 'True or False',             icon: '✅', desc: 'Read a statement and choose true or false' },
+  { id: 'fill_in_the_blank', label: 'Fill in the Blank',       icon: '✏️', desc: 'Complete a sentence with the missing word' },
+  { id: 'vocabulary_practice', label: 'Vocabulary Cards',      icon: '📚', desc: 'Learn words and their meanings' },
+  { id: 'reading',         label: 'Reading',                   icon: '📖', desc: 'Read a passage and respond' },
+  { id: 'story_reading',   label: 'Story Reading',              icon: '📚', desc: 'Read a short story passage' },
+  { id: 'writing',         label: 'Written Response',          icon: '📝', desc: 'Write an answer for instructor review' },
+  { id: 'drawing',         label: 'Drawing',                   icon: '🎨', desc: 'Draw a response for instructor review' },
+  { id: 'coloring',        label: 'Coloring',                  icon: '🖍️', desc: 'Color a picture and submit it' },
+  { id: 'speaking',        label: 'Speaking',                  icon: '🎙️', desc: 'Record a spoken response' },
+  { id: 'pronunciation',   label: 'Pronunciation',              icon: '🗣️', desc: 'Practice saying a word or sound' },
+  { id: 'worksheet',       label: 'Worksheet',                 icon: '📄', desc: 'Open and complete a worksheet' },
+  { id: 'puzzle',          label: 'Puzzle',                    icon: '🧩', desc: 'Give the child a puzzle prompt to solve' },
+  { id: 'number_tracing',  label: 'Number Tracing',            icon: '🔢', desc: 'Trace the numbers you choose' },
   { id: 'drag_and_drop',   label: 'Put in Order',             icon: '📋', desc: 'Arrange letters or words in correct sequence' },
   { id: 'math_ops',        label: 'Math (+, -, ×, ÷)',        icon: '➕', desc: 'Visual addition, subtraction, multiplication & division' },
 ];
@@ -60,6 +73,15 @@ function move(arr, idx, dir) {
   const copy = [...arr];
   [copy[idx], copy[next]] = [copy[next], copy[idx]];
   return copy;
+}
+
+function videoEmbedUrl(url) {
+  const value = String(url || '').trim();
+  const youtube = value.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/i);
+  if (youtube) return `https://www.youtube-nocookie.com/embed/${youtube[1]}`;
+  const vimeo = value.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if (vimeo) return `https://player.vimeo.com/video/${vimeo[1]}`;
+  return '';
 }
 
 // Shared file-upload button
@@ -553,20 +575,9 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   const [saving, setSaving] = useState(false);
   const [loadingLesson, setLoadingLesson] = useState(Boolean(initialLessonId));
   const [error, setError] = useState('');
+  const [partialSavedLessonId, setPartialSavedLessonId] = useState(null);
   const [status, setStatus] = useState('active');
   const originalIds = useRef({ materials: [], videos: [], activities: [] });
-  const [materialBlocks, setMaterialBlocks] = useState([]);
-  const [quiz, setQuiz] = useState({
-    title: '', description: '', instructions: '', time_limit_minutes: '',
-    attempt_limit: 1, passing_score: '', max_score: '', shuffle_questions: false,
-    show_result_immediately: true, status: 'active', questions: [],
-  });
-  const [quizDraft, setQuizDraft] = useState({
-    question_text: '', question_type: 'mcq', options: ['', '', '', ''],
-    correct_answer: '', explanation: '', points: 1, media_url: '',
-    pairs: [{ question: '', answer: '' }, { question: '', answer: '' }],
-  });
-  const [editingQuizQuestion, setEditingQuizQuestion] = useState(false);
 
   // ── Step 1: Lesson Info ──────────────────────────────────────────────────
   const [info, setInfo] = useState({
@@ -676,13 +687,17 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
         }
         for (const video of videos) {
           blocks.push({ id: `video-${video.id}`, video_id: video.id, block_type: 'video',
-            title: video.title || '', video_url: video.video_url || '', instructions: video.description || '' });
+            title: video.title || '', video_url: video.video_url || '', instructions: video.description || '',
+            thumbnail_url: video.thumbnail_url || '', duration_seconds: video.duration_seconds || '',
+            completion_threshold: video.completion_threshold ?? 90 });
         }
         setContentBlocks(blocks);
         setMaterialBlocks(files);
         setPracticeBlocks(activities.map((activity) => ({
           id: `activity-${activity.id}`, activity_id: activity.id, title: activity.title || '',
           activity_type: activity.activity_type, instructions: activity.instructions || '',
+          difficulty: activity.difficulty || 'beginner', estimated_time_minutes: activity.estimated_time_minutes || '',
+          max_score: activity.max_score ?? 100,
           ...(activity.activity_config || {}), original_config: activity.activity_config || {},
         })));
 
@@ -717,6 +732,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   }, [initialLessonId, initialCourseId]);
 
   const selectedCourse = courses.find((c) => String(c.course_id) === String(info.course_id));
+  // Each matching row is independently answered and scored as one quiz item.
+  const quizItemCount = quiz.questions.reduce((count, question) => (
+    count + (question.question_type === 'matching'
+      ? (question.options?.pairs?.length || question.pairs?.length || 0)
+      : 1)
+  ), 0);
 
   useEffect(() => {
     let active = true;
@@ -783,7 +804,11 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
   const saveQuizQuestionDraft = () => {
     const base = { ...quizDraft, question_text: quizDraft.question_text.trim(), points: Number(quizDraft.points) || 1 };
-    if (!base.question_text) return setError('Enter the question text first.');
+    if (base.question_type === 'matching') {
+      // Keep the required database field populated without asking the teacher
+      // for a redundant prompt; the matching rows are the question items.
+      base.question_text = base.question_text || 'Match each item with its pair.';
+    } else if (!base.question_text) return setError('Enter the question text first.');
     if (base.question_type === 'mcq') {
       const options = base.options.map((option) => option.trim()).filter(Boolean);
       if (options.length < 2 || !options.includes(base.correct_answer)) return setError('Add at least two choices and select the correct answer.');
@@ -1109,7 +1134,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   // ── Practice block helpers ───────────────────────────────────────────────
   const addPracticeBlock = (type) => {
     const id = `practice-${Date.now()}`;
-    const base = { id, activity_type: type, title: '', instructions: 'Choose the correct answer' };
+    const base = { id, activity_type: type, title: '', instructions: 'Choose the correct answer', difficulty: 'beginner', estimated_time_minutes: '', max_score: 100 };
     if (['write_word', 'write_sentence', 'write_name'].includes(type)) {
       const kind = type.replace('write_', '');
       const label = kind === 'name' ? 'Name' : kind === 'word' ? 'Word' : 'Sentence';
@@ -1130,8 +1155,15 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
       }]);
     }
     if (type === 'matching')        return setPracticeBlocks(prev => [...prev, { ...base, title: 'Match the Pairs', pairs: [{ left: '', right: '' }, { left: '', right: '' }] }]);
-    if (type === 'counting')        return setPracticeBlocks(prev => [...prev, { ...base, title: 'Counting Fun', target_count: 3, item_emoji: '⭐', options: ['1', '2', '3', '4'], correct_answer: '3' }]);
+    if (type === 'counting')        return setPracticeBlocks(prev => [...prev, { ...base, title: 'Count the Stars', instructions: 'Count the stars you see, then choose the right number.', prompt: 'How many stars do you see?', objects: [{ emoji: '⭐', word: 'star' }], min: 1, max: 5, rounds: 5, numeral_system: 'arabic' }]);
     if (type === 'multiple_choice') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Practice Question', question: '', options: ['', '', '', ''], correct_answer: '' }]);
+    if (type === 'true_false')      return setPracticeBlocks(prev => [...prev, { ...base, title: 'True or False', statement: '', correct_answer: 'true' }]);
+    if (type === 'fill_in_the_blank') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Complete the Sentence', sentence: 'The sun is [____].', blanks: [{ answer: 'bright', alternatives: [] }] }]);
+    if (['reading', 'story_reading', 'writing', 'drawing', 'coloring', 'speaking', 'pronunciation'].includes(type)) return setPracticeBlocks(prev => [...prev, { ...base, title: ({ reading: 'Read and Respond', story_reading: 'Read a Story', writing: 'Written Response', drawing: 'Draw Your Answer', coloring: 'Color the Picture', speaking: 'Speak Your Answer', pronunciation: 'Say the Word' })[type], prompt: '', text: '', min_words: 0 }]);
+    if (type === 'vocabulary_practice') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Vocabulary Cards', words: [{ word: '', definition: '' }] }]);
+    if (type === 'worksheet') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Worksheet', worksheet_url: '' }]);
+    if (type === 'puzzle') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Puzzle Challenge', puzzle_type: 'puzzle', puzzle_data: '' }]);
+    if (type === 'number_tracing') return setPracticeBlocks(prev => [...prev, { ...base, title: 'Trace the Numbers', trace_chars: ['1', '2', '3'] }]);
     if (type === 'drag_and_drop')   return setPracticeBlocks(prev => [...prev, { ...base, title: 'Put in Order', items: ['', '', ''], correct_order: ['', '', ''] }]);
     if (type === 'listening')       return setPracticeBlocks(prev => [...prev, { ...base, title: 'Listen & Pick', activity_type: 'listening', instructions: 'Tap the speaker, listen carefully, then pick the matching answer!', question: 'What did you hear?', audio_url: '', audio_sound: 'ሀ', options: ['ሀ', 'ሁ', 'ሂ', 'ሃ'], correct_answer: 'ሀ' }]);
     if (type === 'letter_tracing')  return setPracticeBlocks(prev => [...prev, { ...base, title: 'Write & Trace Sequence', activity_type: 'letter_tracing', instructions: 'Use your finger or mouse to trace each character carefully!', trace_chars: ['ሀ', 'ሁ', 'ሂ', 'ሃ', 'ሄ', 'ህ', 'ሆ'], trace_char: 'ሀ', guide_word: 'ሀገር', guide_sound: 'Ha' }]);
@@ -1207,11 +1239,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           content: { material_type: 'audio', file_url: b.audio_url || '', text_content: b.transcript || '', metadata: { type: 'audio_block' } },
         });
       } else if (b.block_type === 'video') {
+        const embedUrl = videoEmbedUrl(b.video_url);
         res.push({
           id: b.id, resource_type: 'video',
           title: b.title || 'Demonstration Video',
           status: 'not_started',
-          content: { video_url: b.video_url || '', source_type: 'youtube' },
+          content: { video_url: b.video_url || '', source_type: b.video_url?.includes('vimeo') ? 'vimeo' : b.video_url?.startsWith('/uploads/') ? 'upload' : 'youtube', thumbnail_url: b.thumbnail_url || '', duration_seconds: Number(b.duration_seconds) || null, completion_threshold: Number(b.completion_threshold) || 90, embed_url: embedUrl },
         });
       } else if (b.block_type === 'image') {
         res.push({
@@ -1239,7 +1272,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
         content: {
           activity_type: p.activity_type,
           instructions: p.instructions || '',
-          max_score: 10,
+          max_score: Number(p.max_score) || 100,
           activity_config: {
             activity_mode: p.activity_mode || '',
             writing_kind: p.writing_kind || '',
@@ -1248,6 +1281,20 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
             sentence: p.sentence || '',
             target_name: p.target_name || '',
             question: p.question,
+            prompt: p.prompt || '',
+            statement: p.statement || '',
+            blanks: p.blanks || [],
+            text: p.text || '',
+            min_words: p.min_words || 0,
+            words: p.words || [],
+            worksheet_url: p.worksheet_url || '',
+            puzzle_type: p.puzzle_type || 'puzzle',
+            puzzle_data: p.puzzle_data || '',
+            objects: p.objects || [],
+            min: p.min || 1,
+            max: p.max || 5,
+            rounds: p.rounds || 5,
+            numeral_system: p.numeral_system || 'arabic',
             options: p.options,
             correct_answer: p.correct_answer,
             pairs: p.pairs,
@@ -1284,8 +1331,42 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
   // ── Save & Publish ───────────────────────────────────────────────────────
   const handleSaveAndPublish = async () => {
     setError('');
+    setPartialSavedLessonId(null);
     if (!info.course_id) { setError('Please select a course.'); setStep(1); return; }
     if (!info.title.trim()) { setError('Please provide a lesson title.'); setStep(1); return; }
+    const invalidVideo = contentBlocks.find((block) => block.block_type === 'video' && block.video_url?.trim() &&
+      (Number(block.completion_threshold ?? 90) < 50 || Number(block.completion_threshold ?? 90) > 100 ||
+        (block.duration_seconds && Number(block.duration_seconds) <= 0)));
+    if (invalidVideo) { setError('Video completion threshold must be 50–100%, and video length must be greater than zero.'); setStep(2); return; }
+    const invalidPractice = practiceBlocks.find((p) => {
+      if (p.activity_type === 'drag_and_drop' && p.activity_mode !== 'text_arranging') {
+        const configuredItems = (p.items || []).map((item) => String(item || '').trim()).filter(Boolean);
+        const configuredOrder = (p.correct_order || []).map((item) => String(item || '').trim()).filter(Boolean);
+        const items = configuredItems.length ? configuredItems : configuredOrder;
+        const order = configuredOrder.length ? configuredOrder : items;
+        const sortedItems = [...items].sort();
+        const sortedOrder = [...(order.length ? order : items)].sort();
+        return items.length < 2 || sortedItems.join('\u0000') !== sortedOrder.join('\u0000');
+      }
+      if (p.activity_type === 'counting') return !(p.objects || []).some((item) => item.emoji || item.image_url || item.word) || Number(p.min) < 1 || Number(p.max) < Number(p.min) || Number(p.rounds) < 3;
+      if (p.activity_type === 'multiple_choice') return !String(p.question || '').trim() || (p.options || []).filter(Boolean).length < 2 || !p.correct_answer || !(p.options || []).includes(p.correct_answer);
+      if (p.activity_type === 'true_false') return !String(p.statement || '').trim() || !['true', 'false'].includes(p.correct_answer);
+      if (p.activity_type === 'fill_in_the_blank') return (String(p.sentence || '').match(/\[____\]/g) || []).length !== (p.blanks || []).length || !(p.blanks || []).length || (p.blanks || []).some((blank) => !String(blank.answer || '').trim());
+      if (p.activity_type === 'vocabulary_practice') return !(p.words || []).length || p.words.some((item) => !String(item.word || '').trim() || !String(item.definition || '').trim());
+      if (p.activity_type === 'worksheet') return !String(p.worksheet_url || '').trim();
+      if (p.activity_type === 'puzzle') return !String(p.puzzle_data || '').trim();
+      if (['reading', 'story_reading', 'writing', 'drawing', 'coloring', 'speaking', 'pronunciation'].includes(p.activity_type)) return !(['reading', 'story_reading'].includes(p.activity_type) ? String(p.text || '').trim() : String(p.prompt || '').trim());
+      if (p.activity_type === 'number_tracing') return !(p.trace_chars || []).length;
+      return false;
+    });
+    if (invalidPractice) {
+      const hint = invalidPractice.activity_type === 'drag_and_drop'
+        ? ' Add at least two items and make sure the correct order contains those same items.'
+        : '';
+      setError(`Please complete the ${invalidPractice.title || invalidPractice.activity_type.replace(/_/g, ' ')} activity settings before saving.${hint}`);
+      setStep(4);
+      return;
+    }
     if (contentBlocks.some((block) => block.block_type === 'sentence' && !String(block.sentence || '').trim())) {
       setError('Write the sentence for each Sentence + Audio learning card.'); setStep(2); return;
     }
@@ -1298,6 +1379,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
       setError('Enter at least two words or characters to arrange.'); setStep(3); return;
     }
     setSaving(true);
+    let createdLesson = null;
     try {
       let lesson;
       if (initialLessonId) {
@@ -1323,6 +1405,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
         difficulty_level: info.difficulty_level,
       });
         lesson = data.lesson;
+        createdLesson = lesson;
       }
 
       const savedResourceKeys = [];
@@ -1362,6 +1445,9 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
             title: b.title.trim() || 'Video Lesson',
             video_url: b.video_url.trim(),
             description: b.instructions || null,
+            thumbnail_url: b.thumbnail_url || null,
+            duration_seconds: b.duration_seconds ? Number(b.duration_seconds) : null,
+            completion_threshold: b.completion_threshold === '' || b.completion_threshold === undefined ? 90 : Number(b.completion_threshold),
             source_type: b.video_url.includes('youtube') || b.video_url.includes('youtu.be') ? 'youtube'
               : b.video_url.includes('vimeo') ? 'vimeo' : 'upload',
           };
@@ -1406,6 +1492,17 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
       // 4. Create practice activities
       for (const p of practiceBlocks) {
+        const orderedItems = (p.items || []).map((item) => String(item || '').trim()).filter(Boolean);
+        const configuredOrder = (p.correct_order || []).map((item) => String(item || '').trim()).filter(Boolean);
+        const arrangedSequence = p.activity_mode === 'text_arranging'
+          ? (p.arrange_unit === 'word'
+            ? String(p.target_text || '').trim().split(/\s+/).filter(Boolean)
+            : Array.from(String(p.target_text || '').replace(/\s/g, '')))
+          : [];
+        const finalItems = arrangedSequence.length >= 2
+          ? arrangedSequence
+          : (orderedItems.length ? orderedItems : configuredOrder);
+        const finalOrder = arrangedSequence.length >= 2 ? arrangedSequence : (configuredOrder.length ? configuredOrder : finalItems);
         const config = {
           activity_mode: p.activity_mode || '',
           writing_kind: p.writing_kind || '',
@@ -1414,12 +1511,26 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           sentence: p.sentence || '',
           target_name: p.target_name || '',
           question: p.question || p.instructions,
+          prompt: p.prompt || '',
+          statement: p.statement || '',
+          blanks: p.blanks || [],
+          text: p.text || '',
+          min_words: Number(p.min_words) || 0,
+          words: p.words || [],
+          worksheet_url: p.worksheet_url || '',
+          puzzle_type: p.puzzle_type || 'puzzle',
+          puzzle_data: p.puzzle_data || '',
+          objects: p.objects || [],
+          min: Number(p.min) || 1,
+          max: Number(p.max) || 5,
+          rounds: Number(p.rounds) || 5,
+          numeral_system: p.numeral_system || 'arabic',
           options: p.options || [],
           correct_answer: p.correct_answer,
           pairs: p.pairs || [],
           target_count: p.target_count || 1,
-          items: p.items || [],
-          correct_order: p.correct_order || [],
+          items: finalItems,
+          correct_order: finalOrder,
           audio_url: p.audio_url || '',
           audio_sound: p.audio_sound || '',
           trace_char: p.trace_char || '',
@@ -1447,8 +1558,11 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           instructions: p.instructions || 'Follow the instructions to complete the exercise',
           activity_config: { ...(p.original_config || {}), ...config },
           curriculum_objective_id: p.curriculum_objective_id || null,
-          max_score: 10,
-          auto_gradable: true,
+          max_score: Number(p.max_score) || 100,
+          difficulty: p.difficulty || 'beginner',
+          estimated_time_minutes: p.estimated_time_minutes ? Number(p.estimated_time_minutes) : null,
+          requires_upload: ['drawing', 'coloring', 'speaking', 'pronunciation', 'worksheet'].includes(p.activity_type),
+          auto_gradable: !['writing', 'drawing', 'coloring', 'speaking', 'pronunciation', 'reading', 'story_reading', 'worksheet', 'puzzle'].includes(p.activity_type),
           status: 'active',
         };
         const { data } = p.activity_id
@@ -1509,7 +1623,16 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
       navigate(`/instructor/courses/${lesson.course_id}/lessons/${lesson.id}`);
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to save lesson and content');
+      const existingLessonId = err.response?.data?.lesson_id;
+      if (createdLesson?.id) {
+        setPartialSavedLessonId(createdLesson.id);
+        setError('The lesson was created, but some of its content did not save. Open the saved lesson to finish editing it.');
+      } else if (existingLessonId) {
+        setPartialSavedLessonId(existingLessonId);
+        setError(err.response?.data?.error || 'This lesson already exists in the course. Open it to edit.');
+      } else {
+        setError(err.response?.data?.error || 'Failed to save lesson and content');
+      }
       setSaving(false);
     }
   };
@@ -1576,7 +1699,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
       {error && (
         <div className="m-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-semibold flex items-center justify-between">
-          <span>{error}</span>
+          <span>{error}{partialSavedLessonId && <button type="button" onClick={() => navigate(`/instructor/lessons/${partialSavedLessonId}/edit`)} className="ml-2 font-black underline">Open lesson editor</button>}</span>
           <button onClick={() => setError('')} className="text-xs uppercase font-bold underline">Dismiss</button>
         </div>
       )}
@@ -2188,19 +2311,41 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
                 {/* Video block */}
                 {b.block_type === 'video' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-xs font-bold text-slate-600 block mb-1">Video URL (YouTube or Vimeo) *</label>
-                      <input type="text" value={b.video_url || ''} onChange={(e) => updateContentBlock(b.id, 'video_url', e.target.value)}
-                        placeholder="https://www.youtube.com/watch?v=..."
-                        className="w-full rounded-lg border border-slate-300 p-2 text-sm" />
+                  <div className="space-y-4 rounded-xl border border-sky-200 bg-sky-50/60 p-4">
+                    <p className="text-sm font-bold text-sky-950">Add a video lesson. Paste a YouTube/Vimeo link or upload a video; choose the watch threshold used for completion.</p>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div className="sm:col-span-2">
+                        <label className="text-xs font-bold text-slate-600">Video link *</label>
+                        <input type="text" value={b.video_url || ''} onChange={(e) => updateContentBlock(b.id, 'video_url', e.target.value)}
+                          placeholder="Paste a YouTube/Vimeo link or upload a video below"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm" />
+                        <div className="mt-2"><UploadButton accept="video/*" label="Upload Video" onUploaded={(url) => updateContentBlock(b.id, 'video_url', url)} /></div>
+                      </div>
+                      <label className="text-xs font-bold text-slate-600">Instructions for the child
+                        <input type="text" value={b.instructions || ''} onChange={(e) => updateContentBlock(b.id, 'instructions', e.target.value)}
+                          placeholder="Watch carefully and notice how the plants grow."
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" />
+                      </label>
+                      <label className="text-xs font-bold text-slate-600">Video length (seconds)
+                        <input type="number" min="1" value={b.duration_seconds || ''} onChange={(e) => updateContentBlock(b.id, 'duration_seconds', e.target.value)}
+                          placeholder="e.g. 120"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" />
+                      </label>
+                      <label className="text-xs font-bold text-slate-600">Completion threshold (%)
+                        <input type="number" min="50" max="100" value={b.completion_threshold ?? 90} onChange={(e) => updateContentBlock(b.id, 'completion_threshold', e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" />
+                        <span className="mt-1 block font-normal text-slate-500">The student must watch at least this percentage before the step counts as complete.</span>
+                      </label>
+                      <label className="text-xs font-bold text-slate-600">Thumbnail image (optional)
+                        <input type="text" value={b.thumbnail_url || ''} onChange={(e) => updateContentBlock(b.id, 'thumbnail_url', e.target.value)}
+                          placeholder="Paste image URL or upload below"
+                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" />
+                        <span className="mt-2 block"><UploadButton accept="image/*" label="Upload Thumbnail" onUploaded={(url) => updateContentBlock(b.id, 'thumbnail_url', url)} /></span>
+                      </label>
                     </div>
-                    <div>
-                      <label className="text-xs font-bold text-slate-600 block mb-1">Watch Instructions</label>
-                      <input type="text" value={b.instructions || ''} onChange={(e) => updateContentBlock(b.id, 'instructions', e.target.value)}
-                        placeholder="Watch the song and dance along!"
-                        className="w-full rounded-lg border border-slate-300 p-2 text-sm" />
-                    </div>
+                    {b.video_url?.startsWith('/uploads/') && <video controls src={resolveFileUrl(b.video_url)} poster={b.thumbnail_url ? resolveFileUrl(b.thumbnail_url) : undefined} className="aspect-video max-h-64 w-full rounded-xl bg-slate-900" />}
+                    {videoEmbedUrl(b.video_url) && <iframe title={`${b.title || 'Video'} preview`} src={videoEmbedUrl(b.video_url)} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen className="aspect-video max-h-64 w-full rounded-xl bg-slate-900" />}
+                    {b.thumbnail_url && <img src={resolveFileUrl(b.thumbnail_url)} alt="Video thumbnail preview" className="h-24 rounded-lg border border-slate-200 object-cover" />}
                   </div>
                 )}
 
@@ -2342,6 +2487,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
                   <p className="text-xs text-slate-500">The selected skill must match this course’s grade and subject.</p>
                 </div>
 
+                <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+                  <label className="text-xs font-bold text-slate-700">Difficulty<select value={p.difficulty || 'beginner'} onChange={(e) => updatePracticeBlock(p.id, 'difficulty', e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label>
+                  <label className="text-xs font-bold text-slate-700">Expected time (minutes)<input type="number" min="1" value={p.estimated_time_minutes || ''} onChange={(e) => updatePracticeBlock(p.id, 'estimated_time_minutes', e.target.value)} placeholder="Optional" className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" /></label>
+                  <label className="text-xs font-bold text-slate-700">Maximum points<input type="number" min="1" value={p.max_score ?? 100} onChange={(e) => updatePracticeBlock(p.id, 'max_score', e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal" /></label>
+                </div>
+
                 {['guided_writing', 'text_arranging'].includes(p.activity_mode) && (
                   <div className="rounded-xl border border-violet-200 bg-violet-50 p-4 space-y-2">
                     {p.activity_mode === 'guided_writing' && p.writing_kind === 'name' ? (
@@ -2367,22 +2518,104 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
                 {/* Counting — only for pure counting, NOT math operations */}
                 {p.activity_type === 'counting' && !p.is_math_operation && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-emerald-50/50 p-4 rounded-xl border border-emerald-200">
-                    <div>
-                      <label className="text-xs font-bold text-emerald-900 block mb-1">Correct Count (Number of items to show)</label>
-                      <input type="number" min="1" max="20" value={p.target_count || 1}
-                        onChange={(e) => { const v = Number(e.target.value); updatePracticeBlock(p.id, 'target_count', v); updatePracticeBlock(p.id, 'correct_answer', String(v)); }}
-                        className="w-full rounded-lg border border-emerald-300 p-2 text-center text-xl font-bold bg-white" />
+                  <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+                    <p className="text-sm font-bold text-emerald-950">The child sees a random number of one object, counts it, then chooses the matching number. Choose the object, number range, number of rounds, and numeral style.</p>
+                    <label className="block text-xs font-bold text-emerald-900">Question shown to the child
+                      <input type="text" value={p.prompt || ''} onChange={(e) => updatePracticeBlock(p.id, 'prompt', e.target.value)}
+                        placeholder="How many stars do you see?" className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-sm font-normal" />
+                    </label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="text-xs font-bold text-emerald-900">Object emoji
+                        <input type="text" value={p.objects?.[0]?.emoji || ''} maxLength={8}
+                          onChange={(e) => updatePracticeBlock(p.id, 'objects', [{ ...(p.objects?.[0] || {}), emoji: e.target.value }])}
+                          placeholder="⭐" className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-center text-2xl" />
+                      </label>
+                      <label className="text-xs font-bold text-emerald-900">Object name
+                        <input type="text" value={p.objects?.[0]?.word || ''}
+                          onChange={(e) => updatePracticeBlock(p.id, 'objects', [{ ...(p.objects?.[0] || {}), word: e.target.value }])}
+                          placeholder="star" className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-sm font-normal" />
+                      </label>
+                      <label className="text-xs font-bold text-emerald-900">Smallest number to count
+                        <input type="number" min="1" max={p.max || 20} value={p.min || 1}
+                          onChange={(e) => updatePracticeBlock(p.id, 'min', Math.max(1, Number(e.target.value) || 1))}
+                          className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-center text-lg" />
+                      </label>
+                      <label className="text-xs font-bold text-emerald-900">Largest number to count
+                        <input type="number" min={p.min || 1} max="20" value={p.max || 5}
+                          onChange={(e) => updatePracticeBlock(p.id, 'max', Math.min(20, Math.max(Number(p.min) || 1, Number(e.target.value) || 1)))}
+                          className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-center text-lg" />
+                      </label>
+                      <label className="text-xs font-bold text-emerald-900">Number of rounds
+                        <input type="number" min="3" max="10" value={p.rounds || 5}
+                          onChange={(e) => updatePracticeBlock(p.id, 'rounds', Math.min(10, Math.max(3, Number(e.target.value) || 3)))}
+                          className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-center text-lg" />
+                      </label>
+                      <label className="text-xs font-bold text-emerald-900">Numbers shown to the child
+                        <select value={p.numeral_system || 'arabic'} onChange={(e) => updatePracticeBlock(p.id, 'numeral_system', e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-emerald-300 bg-white p-2 text-sm font-normal">
+                          <option value="arabic">Arabic numerals (1, 2, 3)</option>
+                          <option value="geez">Ge’ez numerals (፩, ፪, ፫)</option>
+                        </select>
+                      </label>
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="text-xs font-bold text-emerald-900 block mb-1">Answer Options (comma-separated)</label>
-                      <input type="text" value={(p.options || []).join(', ')}
-                        onChange={(e) => updatePracticeBlock(p.id, 'options', e.target.value.split(',').map(s => s.trim()).filter(Boolean))}
-                        placeholder="1, 2, 3, 4"
-                        className="w-full rounded-lg border border-emerald-300 p-2 text-sm font-semibold bg-white" />
-                      <p className="text-xs text-emerald-700 mt-1">The correct answer is automatically set to the count above.</p>
+                    <div className="rounded-xl border border-emerald-200 bg-white p-3 text-center">
+                      <span className="text-3xl">{p.objects?.[0]?.emoji || '⭐'}</span>
+                      <p className="mt-1 text-xs font-bold text-slate-600">The child counts this object in a random amount from {p.min || 1} to {p.max || 5} for {p.rounds || 5} rounds.</p>
                     </div>
                   </div>
+                )}
+
+                {p.activity_type === 'true_false' && (
+                  <div className="space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4">
+                    <label className="block text-xs font-bold text-sky-950">Statement shown to the child
+                      <textarea rows={2} value={p.statement || ''} onChange={(e) => updatePracticeBlock(p.id, 'statement', e.target.value)} placeholder="A triangle has three sides." className="mt-1 w-full rounded-lg border border-sky-300 bg-white p-3 text-sm font-normal" />
+                    </label>
+                    <fieldset><legend className="mb-2 text-xs font-bold text-sky-950">Correct answer</legend><div className="flex gap-3">{['true', 'false'].map((answer) => <label key={answer} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-4 py-2 text-sm font-bold capitalize ${p.correct_answer === answer ? 'border-sky-500 bg-sky-100 text-sky-900' : 'border-sky-200 bg-white text-slate-700'}`}><input type="radio" name={`tf-${p.id}`} checked={p.correct_answer === answer} onChange={() => updatePracticeBlock(p.id, 'correct_answer', answer)} />{answer}</label>)}</div></fieldset>
+                  </div>
+                )}
+
+                {p.activity_type === 'fill_in_the_blank' && (
+                  <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50 p-4">
+                    <p className="text-xs font-bold text-violet-950">Write one sentence and place [____] where the missing word goes. The child types the answer.</p>
+                    <label className="block text-xs font-bold text-violet-950">Sentence with one blank
+                      <input value={p.sentence || ''} onChange={(e) => updatePracticeBlock(p.id, 'sentence', e.target.value)} placeholder="A bee makes [____]." className="mt-1 w-full rounded-lg border border-violet-300 bg-white p-3 text-sm font-normal" />
+                    </label>
+                    <label className="block text-xs font-bold text-violet-950">Correct word
+                      <input value={p.blanks?.[0]?.answer || ''} onChange={(e) => updatePracticeBlock(p.id, 'blanks', [{ ...(p.blanks?.[0] || {}), answer: e.target.value }])} placeholder="honey" className="mt-1 w-full rounded-lg border border-violet-300 bg-white p-3 text-sm font-normal" />
+                    </label>
+                  </div>
+                )}
+
+                {['reading', 'story_reading', 'writing', 'drawing', 'coloring', 'speaking', 'pronunciation'].includes(p.activity_type) && (
+                  <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50 p-4">
+                    {['reading', 'story_reading'].includes(p.activity_type) ? (
+                      <label className="block text-xs font-bold text-indigo-950">{p.activity_type === 'story_reading' ? 'Story passage' : 'Passage for the child to read'}<textarea rows={5} value={p.text || ''} onChange={(e) => updatePracticeBlock(p.id, 'text', e.target.value)} placeholder="Write a short passage suitable for this grade." className="mt-1 w-full rounded-lg border border-indigo-300 bg-white p-3 text-sm font-normal" /></label>
+                    ) : (
+                      <label className="block text-xs font-bold text-indigo-950">Prompt shown to the child<textarea rows={3} value={p.prompt || ''} onChange={(e) => updatePracticeBlock(p.id, 'prompt', e.target.value)} placeholder={p.activity_type === 'writing' ? 'Write two things plants need to grow.' : p.activity_type === 'drawing' ? 'Draw a plant and label its parts.' : p.activity_type === 'coloring' ? 'Color the picture carefully.' : p.activity_type === 'pronunciation' ? 'Say the word “sun” clearly.' : 'Say the answer aloud and record it.'} className="mt-1 w-full rounded-lg border border-indigo-300 bg-white p-3 text-sm font-normal" /></label>
+                    )}
+                    {p.activity_type === 'writing' && <label className="block text-xs font-bold text-indigo-950">Minimum words (optional)<input type="number" min="0" value={p.min_words || 0} onChange={(e) => updatePracticeBlock(p.id, 'min_words', Number(e.target.value) || 0)} className="mt-1 w-full rounded-lg border border-indigo-300 bg-white p-2 text-sm font-normal" /></label>}
+                    <p className="text-xs text-indigo-800">{['reading', 'story_reading'].includes(p.activity_type) ? 'The student reads the passage and submits a response for the instructor.' : ['writing', 'drawing', 'coloring', 'speaking', 'pronunciation'].includes(p.activity_type) ? 'The student submits a response for instructor review.' : ''}</p>
+                  </div>
+                )}
+
+                {p.activity_type === 'vocabulary_practice' && (
+                  <div className="space-y-3 rounded-xl border border-cyan-200 bg-cyan-50 p-4">
+                    <p className="text-xs font-bold text-cyan-950">Add the words and meanings the child will learn.</p>
+                    {(p.words || []).map((item, wordIndex) => <div key={wordIndex} className="grid gap-2 sm:grid-cols-[1fr_1.5fr_auto]"><input value={item.word || ''} onChange={(e) => updatePracticeBlock(p.id, 'words', p.words.map((word, index) => index === wordIndex ? { ...word, word: e.target.value } : word))} placeholder="Word" className="rounded-lg border border-cyan-300 bg-white p-2 text-sm" /><input value={item.definition || ''} onChange={(e) => updatePracticeBlock(p.id, 'words', p.words.map((word, index) => index === wordIndex ? { ...word, definition: e.target.value } : word))} placeholder="Meaning" className="rounded-lg border border-cyan-300 bg-white p-2 text-sm" /><button type="button" onClick={() => updatePracticeBlock(p.id, 'words', p.words.filter((_, index) => index !== wordIndex))} className="rounded-lg px-3 font-bold text-rose-600 hover:bg-rose-50">Remove</button></div>)}
+                    <button type="button" onClick={() => updatePracticeBlock(p.id, 'words', [...(p.words || []), { word: '', definition: '' }])} className="text-sm font-bold text-cyan-800">+ Add word</button>
+                  </div>
+                )}
+
+                {p.activity_type === 'worksheet' && (
+                  <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4"><label className="block text-xs font-bold text-amber-950">Worksheet file or URL<input value={p.worksheet_url || ''} onChange={(e) => updatePracticeBlock(p.id, 'worksheet_url', e.target.value)} placeholder="Paste a worksheet link or upload a file" className="mt-1 w-full rounded-lg border border-amber-300 bg-white p-2 text-sm font-normal" /></label><UploadButton accept=".pdf,image/*,.doc,.docx" label="Upload Worksheet" onUploaded={(url) => updatePracticeBlock(p.id, 'worksheet_url', url)} /></div>
+                )}
+
+                {p.activity_type === 'puzzle' && (
+                  <div className="grid gap-3 rounded-xl border border-fuchsia-200 bg-fuchsia-50 p-4 sm:grid-cols-3"><label className="text-xs font-bold text-fuchsia-950">Puzzle type<input value={p.puzzle_type || ''} onChange={(e) => updatePracticeBlock(p.id, 'puzzle_type', e.target.value)} placeholder="e.g. word puzzle" className="mt-1 w-full rounded-lg border border-fuchsia-300 bg-white p-2 text-sm font-normal" /></label><label className="text-xs font-bold text-fuchsia-950 sm:col-span-2">Puzzle prompt or content<textarea rows={3} value={p.puzzle_data || ''} onChange={(e) => updatePracticeBlock(p.id, 'puzzle_data', e.target.value)} placeholder="Write the puzzle instructions or content for the child." className="mt-1 w-full rounded-lg border border-fuchsia-300 bg-white p-2 text-sm font-normal" /></label></div>
+                )}
+
+                {p.activity_type === 'number_tracing' && (
+                  <label className="block rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs font-bold text-amber-950">Numbers to trace (comma-separated)<input value={(p.trace_chars || []).join(', ')} onChange={(e) => updatePracticeBlock(p.id, 'trace_chars', e.target.value.split(',').map((value) => value.trim()).filter(Boolean))} placeholder="1, 2, 3" className="mt-1 w-full rounded-lg border border-amber-300 bg-white p-3 text-sm font-normal" /><span className="mt-1 block font-normal text-amber-800">The child traces each number in order.</span></label>
                 )}
 
                 {/* Matching */}
@@ -2911,7 +3144,7 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           </section>
           <section className="space-y-5 rounded-2xl border border-blue-200 bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h4 className="text-lg font-black text-slate-900">📝 Questions ({quiz.questions.length}) <span className="ml-2 text-sm font-normal text-slate-500">— Added below, saved with the quiz</span></h4>
+              <h4 className="text-lg font-black text-slate-900">📝 Questions ({quizItemCount}) <span className="ml-2 text-sm font-normal text-slate-500">— Added below, saved with the quiz</span></h4>
               <button type="button" onClick={() => setQuizPreviewOpen((open) => !open)} className="rounded-xl bg-indigo-50 px-4 py-2 text-sm font-bold text-indigo-700">{quizPreviewOpen ? 'Hide Preview' : '👁 Preview'}</button>
             </div>
             {quiz.questions.length === 0 ? <div className="rounded-2xl border-2 border-dashed border-slate-300 p-8 text-center"><div className="text-4xl">📝</div><p className="mt-2 font-semibold text-slate-700">No questions yet</p><p className="mt-1 text-sm text-slate-500">Write your first question below to get started.</p></div> : <ol className="space-y-2">{quiz.questions.map((question, index) => <li key={`${index}-${question.question_text}`} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"><span className="min-w-0"><strong>{index + 1}.</strong> {question.question_text}<span className="ml-2 text-xs text-slate-500">{GUIDED_QUIZ_TYPES.find((type) => type.value === question.question_type)?.label}</span></span><div className="flex shrink-0 gap-2"><button type="button" onClick={() => { setQuizDraft({ ...question, options: Array.isArray(question.options) ? question.options : ['', '', '', ''], pairs: question.options?.pairs || [{ question: '', answer: '' }, { question: '', answer: '' }] }); setEditingQuizQuestion({ index }); }} className="text-xs font-bold text-indigo-700">Edit</button><button type="button" onClick={() => setQuiz((state) => ({ ...state, questions: state.questions.filter((_, i) => i !== index) }))} className="text-xs font-bold text-rose-600">Remove</button></div></li>)}</ol>}
@@ -2924,12 +3157,12 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {GUIDED_QUIZ_TYPES.map((type) => <button key={type.value} type="button" onClick={() => setQuizDraft((draft) => ({ ...draft, question_type: type.value, correct_answer: type.value === 'true_false' ? '' : draft.correct_answer }))} className={`flex min-h-20 flex-col items-center justify-center gap-1 rounded-xl border-2 p-2 text-center text-xs font-bold ${quizDraft.question_type === type.value ? 'border-blue-500 bg-blue-500 text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-blue-300'}`}><span className="text-xl">{type.icon}</span>{type.label}</button>)}
             </div>
-            <label className="block space-y-2 text-xs font-bold text-slate-700">Question Text *<textarea rows={2} value={quizDraft.question_text} onChange={(e) => setQuizDraft((draft) => ({ ...draft, question_text: e.target.value }))} placeholder="Write the question here" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>
+            {quizDraft.question_type !== 'matching' && <label className="block space-y-2 text-xs font-bold text-slate-700">Question Text *<textarea rows={2} value={quizDraft.question_text} onChange={(e) => setQuizDraft((draft) => ({ ...draft, question_text: e.target.value }))} placeholder="Write the question here" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>}
             {quizDraft.question_type === 'mcq' && <div className="space-y-2"><p className="text-xs font-bold text-slate-700">Answer Choices · select the correct answer</p>{quizDraft.options.map((option, index) => <label key={index} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2"><input type="radio" name="guided-quiz-answer" checked={quizDraft.correct_answer === option && Boolean(option)} disabled={!option} onChange={() => setQuizDraft((draft) => ({ ...draft, correct_answer: option }))} /><input value={option} onChange={(e) => setQuizDraft((draft) => { const options = [...draft.options]; const old = options[index]; options[index] = e.target.value; return { ...draft, options, correct_answer: draft.correct_answer === old ? e.target.value : draft.correct_answer }; })} placeholder={`Choice ${index + 1}`} className="min-w-0 flex-1 border-0 p-2 text-sm focus:outline-none" /></label>)}</div>}
             {quizDraft.question_type === 'true_false' && <div className="flex gap-4">{['true', 'false'].map((answer) => <label key={answer} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold capitalize"><input type="radio" name="guided-true-false" checked={quizDraft.correct_answer === answer} onChange={() => setQuizDraft((draft) => ({ ...draft, correct_answer: answer }))} />{answer}</label>)}</div>}
-            {quizDraft.question_type === 'matching' && <div className="space-y-2"><p className="text-xs font-bold text-slate-700">Matching pairs (at least two)</p>{quizDraft.pairs.map((pair, index) => <div key={index} className="grid gap-2 sm:grid-cols-2"><input value={pair.question} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, question: e.target.value } : item) }))} placeholder={`Left item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" /><input value={pair.answer} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, answer: e.target.value } : item) }))} placeholder={`Match for item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" /></div>)}<button type="button" onClick={() => setQuizDraft((draft) => ({ ...draft, pairs: [...draft.pairs, { question: '', answer: '' }] }))} className="text-xs font-bold text-indigo-700">+ Add Pair</button></div>}
+            {quizDraft.question_type === 'matching' && <div className="space-y-2"><p className="text-xs font-bold text-slate-700">Matching items <span className="font-normal text-slate-500">· each complete row is one question; add at least two</span></p>{quizDraft.pairs.map((pair, index) => <div key={index} className="grid items-center gap-2 sm:grid-cols-[1fr_1fr_auto]"><input aria-label={`Item ${index + 1}`} value={pair.question} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, question: e.target.value } : item) }))} placeholder={`Item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" /><input aria-label={`Match for item ${index + 1}`} value={pair.answer} onChange={(e) => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.map((item, i) => i === index ? { ...item, answer: e.target.value } : item) }))} placeholder={`Correct match for item ${index + 1}`} className="rounded-xl border border-slate-200 bg-white p-3 text-sm" />{quizDraft.pairs.length > 2 && <button type="button" aria-label={`Remove item ${index + 1}`} onClick={() => setQuizDraft((draft) => ({ ...draft, pairs: draft.pairs.filter((_, i) => i !== index) }))} className="rounded-lg px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50">Remove</button>}</div>)}<button type="button" onClick={() => setQuizDraft((draft) => ({ ...draft, pairs: [...draft.pairs, { question: '', answer: '' }] }))} className="text-xs font-bold text-indigo-700">+ Add Item</button></div>}
             {['fill_in_the_blank', 'short_answer', 'picture', 'audio'].includes(quizDraft.question_type) && <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-bold text-slate-700">Expected Answer *<input value={quizDraft.correct_answer} onChange={(e) => setQuizDraft((draft) => ({ ...draft, correct_answer: e.target.value }))} placeholder="Correct answer" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label>{['picture', 'audio'].includes(quizDraft.question_type) && <div className="space-y-2"><label className="block text-xs font-bold text-slate-700">Media URL or Upload *</label><input value={quizDraft.media_url} onChange={(e) => setQuizDraft((draft) => ({ ...draft, media_url: e.target.value }))} placeholder="Paste image or audio URL" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm" /><UploadButton accept={quizDraft.question_type === 'picture' ? 'image/*' : 'audio/*'} label={quizDraft.question_type === 'picture' ? 'Upload Picture' : 'Upload Audio'} onUploaded={(url) => setQuizDraft((draft) => ({ ...draft, media_url: url }))} /></div>}</div>}
-            <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-bold text-slate-700">Points<input type="number" min="1" value={quizDraft.points} onChange={(e) => setQuizDraft((draft) => ({ ...draft, points: e.target.value }))} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label><label className="block space-y-2 text-xs font-bold text-slate-700">Explanation (optional)<input value={quizDraft.explanation} onChange={(e) => setQuizDraft((draft) => ({ ...draft, explanation: e.target.value }))} placeholder="Explain the answer" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label></div>
+            <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-2 text-xs font-bold text-slate-700">{quizDraft.question_type === 'matching' ? 'Points per matching item' : 'Points'}<input type="number" min="1" value={quizDraft.points} onChange={(e) => setQuizDraft((draft) => ({ ...draft, points: e.target.value }))} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label><label className="block space-y-2 text-xs font-bold text-slate-700">Explanation (optional)<input value={quizDraft.explanation} onChange={(e) => setQuizDraft((draft) => ({ ...draft, explanation: e.target.value }))} placeholder="Explain the answer" className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm font-normal" /></label></div>
             <button type="button" onClick={saveQuizQuestionDraft} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"><MdAdd /> {editingQuizQuestion ? 'Update Question' : 'Add Question'}</button>
           </section>
           <div className="flex justify-between border-t border-slate-100 pt-4"><NavBack to={4} label="Back to Activities" /><NavNext to={6} label="Next: Preview" validate={validateQuiz} /></div>
@@ -3001,10 +3234,10 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
               {[
                 { label: 'Content Blocks', value: contentBlocks.length, color: 'orange' },
                 { label: 'Practice Activities', value: practiceBlocks.length, color: 'emerald' },
-                { label: 'Quiz Questions', value: quiz.questions.length, color: 'purple' },
+                { label: 'Quiz Questions', value: quizItemCount, color: 'purple' },
                 { label: 'File Materials', value: materialBlocks.filter((item) => item.file_url).length, color: 'blue' },
                 { label: 'Duration', value: `${info.estimated_duration_minutes}m`, color: 'indigo' },
-                { label: 'Total Steps', value: contentBlocks.length + practiceBlocks.length + quiz.questions.length, color: 'amber' },
+                { label: 'Total Steps', value: contentBlocks.length + practiceBlocks.length + quizItemCount, color: 'amber' },
               ].map((s) => (
                 <div key={s.label} className="bg-white p-4 rounded-xl border border-slate-200">
                   <span className={`block text-2xl font-black text-${s.color}-600`}>{s.value}</span>

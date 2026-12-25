@@ -113,7 +113,24 @@ async function fetchPublicPdf(urlString) {
 async function updateLessonProgress(client, studentId, lessonId) {
   // Get all required resources for this lesson
   const resourcesResult = await client.query(
-    `SELECT lr.id, srp.status
+    `SELECT lr.id,
+            CASE WHEN srp.status = 'completed'
+              OR (lr.resource_type = 'material' AND EXISTS (
+                SELECT 1 FROM student_material_progress mp
+                WHERE mp.student_id = $1 AND mp.material_id = lr.resource_id AND mp.completed = TRUE
+              ))
+              OR (lr.resource_type = 'video' AND EXISTS (
+                SELECT 1 FROM student_video_progress vp
+                WHERE vp.student_id = $1 AND vp.video_id = lr.resource_id AND vp.completed = TRUE
+              ))
+              OR (lr.resource_type = 'activity' AND (
+                EXISTS (SELECT 1 FROM student_activity_progress ap
+                        WHERE ap.student_id = $1 AND ap.activity_id = lr.resource_id AND ap.status = 'completed')
+                OR EXISTS (SELECT 1 FROM activity_submissions ass
+                           WHERE ass.student_id = $1 AND ass.activity_id = lr.resource_id
+                             AND ass.status IN ('graded', 'reviewed'))
+              ))
+              THEN 'completed' ELSE srp.status END AS status
      FROM lesson_resources lr
      LEFT JOIN student_resource_progress srp ON srp.lesson_resource_id = lr.id AND srp.student_id = $1
      WHERE lr.lesson_id = $2 AND lr.is_required = TRUE
@@ -510,7 +527,23 @@ async function getLessonJourney(req, res, next) {
     // Get all resources for this lesson with full joined concrete content
     const resourcesResult = await query(
       `SELECT lr.*,
-              srp.status as progress_status,
+              CASE WHEN srp.status = 'completed'
+                OR (lr.resource_type = 'material' AND EXISTS (
+                  SELECT 1 FROM student_material_progress mp
+                  WHERE mp.student_id = $1 AND mp.material_id = lr.resource_id AND mp.completed = TRUE
+                ))
+                OR (lr.resource_type = 'video' AND EXISTS (
+                  SELECT 1 FROM student_video_progress vp
+                  WHERE vp.student_id = $1 AND vp.video_id = lr.resource_id AND vp.completed = TRUE
+                ))
+                OR (lr.resource_type = 'activity' AND (
+                  EXISTS (SELECT 1 FROM student_activity_progress ap
+                          WHERE ap.student_id = $1 AND ap.activity_id = lr.resource_id AND ap.status = 'completed')
+                  OR EXISTS (SELECT 1 FROM activity_submissions ass
+                             WHERE ass.student_id = $1 AND ass.activity_id = lr.resource_id
+                               AND ass.status IN ('graded', 'reviewed'))
+                ))
+                THEN 'completed' ELSE srp.status END as progress_status,
               srp.progress_percentage,
               srp.completed_at,
               srp.time_spent_seconds,

@@ -7,7 +7,8 @@ const WEAK_SCORE = Number.isFinite(configuredStruggleThreshold) && configuredStr
   ? configuredStruggleThreshold
   : 0.60;
 const CHALLENGE_SCORE = 0.85;
-const MIN_SKILL_ATTEMPTS = 2;
+const MIN_SKILL_ATTEMPTS = 1;
+const MIN_REPEATED_ATTEMPTS = 2;
 let cachedModelStatus = null;
 let modelStatusCheckedAt = 0;
 
@@ -63,6 +64,14 @@ async function findPythonVideoCandidates(gradeCode, subjectName, topicName) {
   } finally {
     clearTimeout(timeout);
   }
+
+}
+
+function isWeakTopicEvidence(attemptCount, averageScore) {
+  const attempts = Number(attemptCount);
+  const average = Number(averageScore);
+  return Number.isFinite(attempts) && attempts >= MIN_SKILL_ATTEMPTS &&
+    Number.isFinite(average) && average < WEAK_SCORE;
 }
 
 async function latestLearningAt(studentId) {
@@ -494,9 +503,15 @@ async function getOrCreateRecommendation(student) {
     subjectPerformance(student.id, student.grade_level_id),
     topicPerformance(student.id, student.grade_level_id),
   ]);
-  const weakestSkill = skills.find(skill => skill.attempt_count >= MIN_SKILL_ATTEMPTS && skill.average_score < WEAK_SCORE);
-  const challengeSkill = skills.find(skill => skill.attempt_count >= MIN_SKILL_ATTEMPTS && skill.average_score >= CHALLENGE_SCORE);
-  const weakest = performance.find(subject => subject.result_count >= MIN_SKILL_ATTEMPTS && subject.average_score < WEAK_SCORE);
+  const weakestSkill = skills.find(skill =>
+    isWeakTopicEvidence(skill.attempt_count, skill.average_score)
+  );
+  const challengeSkill = skills.find(skill =>
+    skill.attempt_count >= MIN_REPEATED_ATTEMPTS && skill.average_score >= CHALLENGE_SCORE
+  );
+  const weakest = performance.find(subject =>
+    subject.result_count >= MIN_REPEATED_ATTEMPTS && subject.average_score < WEAK_SCORE
+  );
 
   // Keep the course path as the eligibility rule, while allowing existing
   // assessment history to prioritize practice within that eligible path.
@@ -675,4 +690,11 @@ async function startRecommendation(student, recommendationId) {
   return { lesson_id: recommendation.lesson_id };
 }
 
-module.exports = { getOrCreateRecommendation, startRecommendation };
+module.exports = {
+  getOrCreateRecommendation,
+  startRecommendation,
+  findPythonVideoCandidates,
+  isWeakTopicEvidence,
+  listLessonCandidates,
+  topicPerformance,
+};

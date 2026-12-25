@@ -141,13 +141,15 @@ export default function BasicChildLessonExperience({
         : isEmptyIntroductionCard ? fallbackIntroCard : null;
 
   // Play audio or speak text
-  const speakCurrent = (textToSpeak) => {
+  const speakCurrent = (textToSpeak, callbacks = {}) => {
     if (textToSpeak) {
-      voice.speak(textToSpeak, {
+      return voice.speak(textToSpeak, {
         force: true,
         lang: /[\u1200-\u137F]/.test(textToSpeak) ? 'am' : 'en',
+        ...callbacks,
       });
     }
+    return false;
   };
 
   const markStepDone = async (indexToMark = currentIndex) => {
@@ -712,28 +714,40 @@ function LearningCardStage({ card, content, speakCurrent, onDone }) {
       toSpeak = description || 'Card';
     }
 
-    if (toSpeak) {
-      speakCurrent(toSpeak);
-    }
+    return toSpeak;
   };
 
   const handleHear = () => {
     setIsPlayingAudio(true);
-    setTimeout(() => setIsPlayingAudio(false), 1200);
+    let fallbackStarted = false;
+    const finishPlayback = () => {
+      setIsPlayingAudio(false);
+      onDone?.();
+    };
+    const useSpeechFallback = () => {
+      if (fallbackStarted) return;
+      fallbackStarted = true;
+      const started = speakCurrent(speakCard(), {
+        onEnd: finishPlayback,
+        onError: () => setTimeout(finishPlayback, 5000),
+      });
+      if (!started) {
+        // If the device has no speech engine, give the child time to look at
+        // the visual card before enabling the next lesson step.
+        setTimeout(finishPlayback, 5000);
+      }
+    };
 
     // 1. Try uploaded / recorded / linked audio file first
     if (audioUrl) {
       try {
         const a = new Audio(audioUrl);
-        a.play()
-          .then(() => {
-            if (onDone) onDone();
-          })
-          .catch((err) => {
-            console.warn('Audio playback failed, using fallback TTS:', err);
-            speakCard();
-            if (onDone) onDone();
-          });
+        a.onended = finishPlayback;
+        a.onerror = useSpeechFallback;
+        a.play().catch((err) => {
+          console.warn('Audio playback failed, using fallback TTS:', err);
+          useSpeechFallback();
+        });
         return;
       } catch (err) {
         console.warn('Audio initialization error:', err);
@@ -741,8 +755,7 @@ function LearningCardStage({ card, content, speakCurrent, onDone }) {
     }
 
     // 2. Fallback to speech synthesis
-    speakCard();
-    if (onDone) onDone();
+    useSpeechFallback();
   };
 
   return (
@@ -794,7 +807,8 @@ function LearningCardStage({ card, content, speakCurrent, onDone }) {
         <button
           type="button"
           onClick={handleHear}
-          className={`mt-6 flex items-center gap-2 rounded-2xl px-6 py-3 font-black text-white shadow-lg transition active:scale-95 cursor-pointer ${
+          disabled={isPlayingAudio}
+          className={`mt-6 flex items-center gap-2 rounded-2xl px-6 py-3 font-black text-white shadow-lg transition active:scale-95 disabled:cursor-wait disabled:opacity-80 ${
             isPlayingAudio ? 'bg-emerald-600 scale-105' : 'bg-indigo-600 hover:bg-indigo-700'
           }`}
         >
@@ -890,7 +904,7 @@ function ActivityStage({
   // Helper to extract learning cards from all resources
   const getLessonCardItems = () => {
     return (allResources || [])
-      .filter((r) => r.content?.metadata?.symbol)
+      .filter((r) => typeof r.content?.metadata?.symbol === 'string' && r.content.metadata.symbol.trim())
       .map((r) => ({
         symbol: r.content.metadata.symbol,
         word: r.content.metadata.word || '',
@@ -996,16 +1010,19 @@ function ActivityStage({
 
     if (hasObjectItems) {
       // Object format: {id, draggable: 'a', target: 'apple'} -> render as matching pairs
-      let pairs = rawConfigItems.map((item) => ({
+      const pairs = rawConfigItems.map((item) => ({
         left: String(item.draggable || ''),
         right: String(item.target || ''),
-      })).filter((p) => p.left.trim().length > 0 || p.right.trim().length > 0);
+      })).filter((p) => p.left.trim().length > 0 && p.right.trim().length > 0);
 
-      if (pairs.length === 0) {
-        const cards = getLessonCardItems();
-        pairs = cards.length >= 2
-          ? cards.slice(0, 4).map((c) => ({ left: c.symbol, right: c.word || c.symbol }))
-          : [{ left: 'ሀ', right: 'ሀገር' }, { left: 'ለ', right: 'ልጅ' }];
+      if (pairs.length < 2) {
+        return (
+          <div className="mx-auto max-w-xl rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center">
+            <div className="text-3xl">🧩</div>
+            <p className="mt-2 font-black text-amber-950">This matching activity is not ready yet</p>
+            <p className="mt-1 text-sm text-amber-900">Ask your teacher to add at least two complete item and answer pairs.</p>
+          </div>
+        );
       }
 
       return (
@@ -1020,23 +1037,53 @@ function ActivityStage({
     }
 
     // String format: original ordering logic
-    let rawItems = rawConfigItems.filter((s) => typeof s === 'string' && s.trim().length > 0);
+    let rawItems = rawConfigItems.filter((s) => typeof s === 'string' && s.trim().length > 0).map((s) => s.trim());
     let rawOrder = (config.correct_order || config.correctOrder || []).filter((s) => typeof s === 'string' && s.trim().length > 0);
+
+    // Older saved activities sometimes kept the answer sequence but left the
+    // draggable item list empty. The sequence itself is enough to build the
+    // shuffled pieces for the child.
+    if (rawItems.length < 2 && rawOrder.length >= 2) rawItems = [...rawOrder];
+    if (rawItems.length < 2 && typeof config.target_text === 'string' && config.target_text.trim()) {
+      rawItems = config.arrange_unit === 'word'
+        ? config.target_text.trim().split(/\s+/).filter(Boolean)
+        : Array.from(config.target_text.replace(/\s/g, ''));
+      if (rawOrder.length < 2) rawOrder = [...rawItems];
+    }
 
     // If items were empty, auto-populate from lesson cards!
     if (rawItems.length < 2) {
       const cards = getLessonCardItems();
       if (cards.length >= 2) {
         rawItems = cards.slice(0, 5).map((c) => c.symbol);
-        rawOrder = [...rawItems];
-      } else {
-        rawItems = ['ሀ', 'ሁ', 'ሂ', 'ሃ'];
-        rawOrder = ['ሀ', 'ሁ', 'ሂ', 'ሃ'];
+        if (rawOrder.length < 2) rawOrder = [...rawItems];
       }
     }
 
     if (rawOrder.length < 2) {
       rawOrder = [...rawItems];
+    }
+
+    if (rawItems.length < 2 || rawOrder.length !== rawItems.length) {
+      return (
+        <div className="mx-auto max-w-xl rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center">
+          <div className="text-3xl">🧩</div>
+          <p className="mt-2 font-black text-amber-950">This activity is not ready yet</p>
+          <p className="mt-1 text-sm text-amber-900">Ask your teacher to add at least two items in the correct order.</p>
+        </div>
+      );
+    }
+
+    const sortedItems = [...rawItems].sort();
+    const sortedOrder = [...rawOrder].sort();
+    if (sortedItems.some((item, index) => item !== sortedOrder[index])) {
+      return (
+        <div className="mx-auto max-w-xl rounded-2xl border-2 border-amber-200 bg-amber-50 p-6 text-center">
+          <div className="text-3xl">🧩</div>
+          <p className="mt-2 font-black text-amber-950">This activity needs a quick teacher check</p>
+          <p className="mt-1 text-sm text-amber-900">The items and answer sequence do not match yet.</p>
+        </div>
+      );
     }
 
     return (

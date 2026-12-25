@@ -14,7 +14,8 @@
     "check:activities": "node scripts/check-empty-activities.js",
     "check:inactive": "node src/scripts/check-inactive-users.js",
     "test": "node tests/fidel_learning.test.js",
-    "test:fidel": "node tests/fidel_learning.test.js"
+    "test:fidel": "node tests/fidel_learning.test.js",
+    "test:recommendations": "node --test tests/recommendation_policy.test.js"
   },
   "dependencies": {
     "bcrypt": "^5.1.1",

@@ -118,10 +118,12 @@ export default function InstructorAIRecommendations() {
                     </div>
                     <span className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">Suggested: {item.lesson_title || 'Create a matching lesson'}</span>
                   </div>
-                  <div className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-700 sm:grid-cols-4">
+                  <div className="mt-4 grid gap-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-700 sm:grid-cols-5">
                     <p><b>Skill:</b> {item.topic_name || evidence.topic || 'Not tagged'}</p>
+                    <p><b>Subject / grade:</b> {item.subject_name || 'Not available'} · {item.grade_level_name}</p>
                     <p><b>Attempts:</b> {evidence.attempts ?? 'Progress only'}</p>
                     <p><b>Student score:</b> {percent(evidence.weighted_average ?? evidence.student_weighted_average)}</p>
+                    <p><b>Source:</b> {item.recommendation_source || 'rule_fallback'}</p>
                     {item.recommendation_scope === 'class_wide' && <p><b>Class evidence:</b> {evidence.students_below_threshold}/{evidence.assessed_students} below 60%</p>}
                   </div>
                   {(item.suggested_content?.remedial_lesson_outline?.length > 0 || item.suggested_content?.practice_activity_ideas?.length > 0 || item.suggested_content?.verified_videos?.length > 0) && <div className="mt-3 space-y-2 rounded-xl border border-violet-100 bg-violet-50 p-3 text-sm">

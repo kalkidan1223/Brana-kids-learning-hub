@@ -111,7 +111,7 @@ async function registerParent(req, res, next) {
 
       // Check if user already exists (from Google OAuth)
       const existingUser = await client.query(
-        `SELECT id, email, full_name, google_id, role FROM users WHERE email = $1`,
+        `SELECT id, email, full_name, google_id, role, password_hash FROM users WHERE email = $1`,
         [email.toLowerCase()]
       );
 
@@ -127,27 +127,29 @@ async function registerParent(req, res, next) {
           [full_name, userId]
         );
 
-        // Create parent record
-        await client.query(
-          `INSERT INTO parents (user_id, phone, alt_phone, date_of_birth, gender, nationality,
-            occupation, relationship_to_child, national_id, profile_image_url,
-            country, region, city, sub_city, woreda, house_number, postal_code,
-            emergency_contact_name, emergency_contact_relationship, emergency_contact_phone)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
-          [
-            userId, phone, alt_phone || null, date_of_birth, gender, nationality,
-            occupationVal, relationshipVal, national_id || null, profile_image_url || null,
-            country, region, city, sub_city || null, woreda || null, house_number || null, postal_code || null,
-            emName, emRel, emPhone
-          ]
-        );
-
-        // Create registration request
+        // Store the submitted profile in the registration request. The parent
+        // row is created by the admin approval flow using the actual parents schema.
+        const requestPasswordHash = passwordHash || existingUser.rows[0].password_hash ||
+          await bcrypt.hash(crypto.randomBytes(32).toString('hex'), SALT_ROUNDS);
         const regResult = await client.query(
-          `INSERT INTO registration_requests (user_id, full_name, email, phone, status, email_verified)
-           VALUES ($1, $2, $3, $4, 'pending', TRUE)
+          `INSERT INTO registration_requests (
+            full_name, email, password_hash, phone, alt_phone, date_of_birth, gender,
+            nationality, occupation, relationship_to_child, national_id, profile_image_url,
+            country, region, city, sub_city, woreda, house_number, postal_code,
+            emergency_contact_name, emergency_contact_relationship, emergency_contact_phone,
+            terms_agreed, guardian_confirmed, status, email_verified
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'pending', TRUE
+          )
            RETURNING id, full_name, email, phone, status`,
-          [userId, full_name, email.toLowerCase(), phone]
+          [
+            full_name, email.toLowerCase(), requestPasswordHash, phone, alt_phone || null,
+            date_of_birth, gender, nationality, occupationVal, relationshipVal,
+            national_id || null, profile_image_url || null, country, region, city,
+            sub_city || null, woreda || null, house_number || null, postal_code || null,
+            emName, emRel, emPhone, terms_agreed, guardian_confirmed,
+          ]
         );
 
         // Notify admins

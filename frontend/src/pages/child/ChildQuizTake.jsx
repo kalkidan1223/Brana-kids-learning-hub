@@ -44,6 +44,7 @@ export default function ChildQuizTake() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [lockedLessonId, setLockedLessonId] = useState(null);
   const [showConfirm, setShowConfirm] = useState(false);
 
   // Mode: 'intro' | 'taking' | 'results'
@@ -56,7 +57,6 @@ export default function ChildQuizTake() {
   const [timeLeft, setTimeLeft] = useState(null);
   const timerRef = useRef(null);
   const quizRequestInProgressRef = useRef(false);
-=======
   const startAttemptRef = useRef(false);
   const attemptIdRef = useRef(null);
 
@@ -84,6 +84,7 @@ export default function ChildQuizTake() {
       setError('');
       const res = await axiosClient.get(`/child/quizzes/${id}`);
       const data = res.data;
+      setLockedLessonId(null);
       setQuiz(data.quiz);
       setQuestions(data.questions || []);
       setPreviousResult(data.previous_result || null);
@@ -96,6 +97,7 @@ export default function ChildQuizTake() {
       // If already has results, show intro with option to view or retake
       setMode('intro');
     } catch (err) {
+      setLockedLessonId(err.response?.data?.lesson_id || null);
       setError(err.response?.data?.error || 'ፈተናውን መጫን አልተቻለም / Failed to load quiz');
     } finally {
       setLoading(false);
@@ -274,6 +276,14 @@ export default function ChildQuizTake() {
         <div className="bg-rose-50 border-2 border-rose-200 p-6 rounded-3xl text-center">
           <span className="text-4xl block mb-2">⚠️</span>
           <p className="text-rose-700 font-bold text-sm mb-4">{error}</p>
+          {lockedLessonId && (
+            <button
+              onClick={() => navigate(`/child/lessons/${lockedLessonId}`)}
+              className="mb-3 block w-full rounded-2xl border-2 border-rose-200 bg-white px-6 py-2 font-bold text-rose-700 transition hover:bg-rose-100"
+            >
+              Return to the lesson and finish your steps
+            </button>
+          )}
           <button
             onClick={fetchQuiz}
             className="px-6 py-2 bg-green-600 text-white font-bold rounded-2xl shadow hover:bg-green-700 transition"

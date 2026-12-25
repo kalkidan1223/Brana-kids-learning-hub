@@ -162,14 +162,14 @@ export default function useVoiceGuide(options = {}) {
       utterance.onstart = () => {
         if (mountedRef.current) setIsSpeaking(true);
       };
-      const finish = () => {
+      const finish = (completed = true) => {
         if (mountedRef.current) setIsSpeaking(false);
         utteranceRef.current = null;
+        if (completed) override.onEnd?.();
+        else override.onError?.();
       };
-      utterance.onend = finish;
-      utterance.onerror = (err) => {
-        finish();
-      };
+      utterance.onend = () => finish(true);
+      utterance.onerror = () => finish(false);
 
       utteranceRef.current = utterance;
       if (typeof window !== 'undefined') {

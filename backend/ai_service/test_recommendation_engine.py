@@ -1,6 +1,6 @@
 import unittest
 
-from recommendation_engine import AnalyzeRequest, AssessmentAttempt, analyze_evidence
+from recommendation_engine import AnalyzeRequest, analyze_evidence
 
 
 def attempt(attempt_id, score, topic_id=3, grade="G1", subject="ENG"):
@@ -12,24 +12,24 @@ def attempt(attempt_id, score, topic_id=3, grade="G1", subject="ENG"):
 
 
 class RecommendationEngineTests(unittest.TestCase):
-    def test_individual_requires_two_distinct_attempts_and_uses_weighted_score(self):
+    def test_individual_accepts_one_distinct_attempt_below_threshold(self):
         payload = AnalyzeRequest(students=[
-            {"learner_ref": "opaque-1", "attempts": [attempt("a", 2), attempt("b", 10)]},
-            {"learner_ref": "opaque-2", "attempts": [attempt("one", 1)]},
+            {"learner_ref": "opaque-1", "attempts": [attempt("one", 4)]},
+            {"learner_ref": "opaque-2", "attempts": [attempt("exact", 6)]},
         ])
         result = analyze_evidence(payload)
-        self.assertEqual(result["individual_recommendations"], [])
-        payload.students[0].attempts.append(AssessmentAttempt.model_validate(attempt("c", 1)))
-        result = analyze_evidence(payload)
         self.assertEqual(len(result["individual_recommendations"]), 1)
-        self.assertAlmostEqual(result["individual_recommendations"][0]["topic"]["weighted_average"], 13 / 30)
+        self.assertEqual(result["individual_recommendations"][0]["learner_ref"], "opaque-1")
+        self.assertAlmostEqual(result["individual_recommendations"][0]["topic"]["weighted_average"], 0.4)
 
     def test_duplicate_attempt_id_is_not_counted_twice(self):
         student = {"learner_ref": "opaque-1", "attempts": [attempt("same", 0), attempt("same", 0)]}
-        self.assertEqual(analyze_evidence(AnalyzeRequest(students=[student]))["individual_recommendations"], [])
+        result = analyze_evidence(AnalyzeRequest(students=[student]))
+        self.assertEqual(len(result["individual_recommendations"]), 1)
+        self.assertEqual(result["individual_recommendations"][0]["topic"]["attempt_count"], 1)
 
     def test_only_published_accessible_exact_grade_subject_topic_content_matches(self):
-        student = {"learner_ref": "opaque-1", "attempts": [attempt("a", 0), attempt("b", 1)]}
+        student = {"learner_ref": "opaque-1", "attempts": [attempt("a", 1)]}
         content = [
             {"content_id": 1, "content_type": "lesson", "title": "Valid", "grade_code": "G1",
              "subject_code": "ENG", "topic_ids": [3], "published": True, "accessible": True},

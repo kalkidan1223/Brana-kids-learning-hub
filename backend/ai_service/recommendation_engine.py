@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 
 WEAK_THRESHOLD = 0.60
 CHALLENGE_THRESHOLD = 0.85
-MIN_INDIVIDUAL_ATTEMPTS = 2
+MIN_INDIVIDUAL_ATTEMPTS = 1
+MIN_CLASS_ATTEMPTS = 2
 MIN_CLASS_LEARNERS = 5
 MIN_CLASS_SHARE = 0.40
 
@@ -99,7 +100,7 @@ def analyze_evidence(payload: AnalyzeRequest) -> dict[str, Any]:
                 "learner_ref": student.learner_ref,
                 "section": student.section,
                 "topic": topic,
-                "basis": "repeated_graded_attempts_below_threshold",
+                "basis": "graded_attempt_below_threshold",
                 "matching_content": [item.model_dump() for item in matching],
                 "status": "pending_review",
                 "approval_required": True,
@@ -108,7 +109,7 @@ def analyze_evidence(payload: AnalyzeRequest) -> dict[str, Any]:
     cohorts: dict[tuple[str, str, str, int, str], dict[str, dict[str, Any]]] = defaultdict(dict)
     for student in payload.students:
         for topic in summaries[student.learner_ref].values():
-            if topic["attempt_count"] >= MIN_INDIVIDUAL_ATTEMPTS:
+            if topic["attempt_count"] >= MIN_CLASS_ATTEMPTS:
                 cohort_topic = {**topic, "learner_ref": student.learner_ref}
                 cohorts[(student.section, topic["grade_code"], topic["subject_code"],
                          topic["topic_id"], topic["topic_name"])][student.learner_ref] = cohort_topic
@@ -142,6 +143,7 @@ def analyze_evidence(payload: AnalyzeRequest) -> dict[str, Any]:
         "thresholds": {
             "weak_score_below": WEAK_THRESHOLD,
             "min_attempts_per_topic": MIN_INDIVIDUAL_ATTEMPTS,
+            "min_class_attempts_per_topic": MIN_CLASS_ATTEMPTS,
             "min_class_learners": MIN_CLASS_LEARNERS,
             "min_class_struggling_share": MIN_CLASS_SHARE,
         },

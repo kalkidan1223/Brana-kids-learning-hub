@@ -948,6 +948,8 @@ async function getQuiz(req, res, next) {
       return res.status(403).json({
         error: 'Complete all required lesson steps before taking this quiz.',
         code: 'RESOURCE_LOCKED',
+        lesson_id: quiz.lesson_id,
+        lesson_title: quiz.lesson_title,
       });
     }
 
@@ -1015,14 +1017,17 @@ async function submitQuiz(req, res, next) {
   }
 
   const client = await pool.connect();
-  let lessonForProgress = null;
   try {
     await client.query('BEGIN');
     const attemptResult = await client.query(
       `SELECT sqa.id, sqa.student_id, sqa.quiz_id, sqa.attempt_number, sqa.status,
               sqa.started_at, q.time_limit_seconds, q.attempt_limit,
               q.show_result_immediately, q.passing_score,
-              q.lesson_id, c.id AS course_id, c.grade_level_id
+              q.lesson_id, c.id AS course_id, c.grade_level_id,
+              (SELECT CASE WHEN COUNT(DISTINCT qq.curriculum_objective_id) = 1
+                           THEN MIN(qq.curriculum_objective_id) END::int
+               FROM quiz_questions qq
+               WHERE qq.quiz_id = q.id) AS topic_id
        FROM student_quiz_attempts sqa
        JOIN quizzes q ON q.id = sqa.quiz_id
        JOIN lessons l ON l.id = q.lesson_id
@@ -1040,14 +1045,30 @@ async function submitQuiz(req, res, next) {
       await client.query('ROLLBACK');
       return res.status(403).json({ error: 'Access denied' });
     }
+    if (attempt.status !== 'in_progress') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'This quiz attempt has already been submitted.' });
+    }
 
     const quizAccess = await getResourceAccess(child.id, 'quiz', quizId);
     if (quizAccess.isLocked) {
+      await client.query('ROLLBACK');
       return res.status(403).json({
         error: 'This quiz is locked. Complete the previous required step first.',
         code: 'RESOURCE_LOCKED',
       });
     }
+
+    const questionsRes = await client.query(
+      `SELECT qq.id, qq.question_text, qq.question_type, qq.options, qq.points,
+              qq.correct_answer, qq.explanation, qq.curriculum_objective_id,
+              co.objective_code
+       FROM quiz_questions qq
+       LEFT JOIN curriculum_objectives co ON co.id = qq.curriculum_objective_id
+       WHERE qq.quiz_id = $1 AND qq.is_active = TRUE
+       ORDER BY qq.order_index ASC, qq.id ASC`,
+      [quizId]
+    );
 
     let score = 0;
     let totalPoints = 0;
@@ -1084,70 +1105,63 @@ async function submitQuiz(req, res, next) {
     const passThreshold = Number(attempt.passing_score || 60);
     const isPassed = percentage >= passThreshold;
 
-    // Store in quiz_results
-    const resultRes = await query(
+    const resultRes = await client.query(
       `INSERT INTO quiz_results (quiz_id, student_id, score, total_points, answers, percentage, is_passed, passing_score, submitted_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
        RETURNING *`,
-      [quizId, child.id, score, totalPoints, JSON.stringify(answers || {}), percentage, isPassed, first.passing_score ? Number(first.passing_score) : null]
+      [quizId, child.id, score, totalPoints, JSON.stringify(answers || {}),
+        percentage, isPassed, attempt.passing_score ? Number(attempt.passing_score) : null]
+    );
+    const resultRow = resultRes.rows[0];
+
+    await client.query(
+      `UPDATE student_quiz_attempts
+       SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,
+           submitted_at = now(), completed_at = now()
+       WHERE id = $6 AND status = 'in_progress'`,
+      [
+        isPassed ? 'completed' : 'failed',
+        score,
+        totalPoints,
+        percentage,
+        isPassed,
+        attempt.id,
+      ]
     );
 
-    // Update active in_progress attempt or insert new attempt if none found
-    const activeAttempt = await query(
-      `SELECT id, attempt_number FROM student_quiz_attempts
-       WHERE student_id = $1 AND quiz_id = $2 AND status = 'in_progress'
-       ORDER BY started_at DESC LIMIT 1`,
-      [child.id, quizId]
-    );
-
-    let attemptNumber = 1;
-    if (activeAttempt.rows.length > 0) {
-      attemptNumber = activeAttempt.rows[0].attempt_number;
-      await query(
-        `UPDATE student_quiz_attempts
-         SET status = $1, score = $2, total_points = $3, percentage = $4, passed = $5,
-             submitted_at = now(), completed_at = now()
-         WHERE id = $6`,
+    for (const question of questionsRes.rows) {
+      const given = answers[question.id] ?? answers[String(question.id)];
+      const qPoints = Number(question.points) || 1;
+      const questionScore = question.question_type === 'matching'
+        ? matchingScore(question, given).fraction * qPoints
+        : gradeAnswer(question, given) ? qPoints : 0;
+      const topicId = question.curriculum_objective_id || attempt.topic_id;
+      await client.query(
+        `INSERT INTO student_assessment_responses (
+           quiz_result_id, student_id, quiz_id, question_id, topic_id,
+           topic_code_snapshot, question_text_snapshot, response,
+           points_earned, maximum_points, is_correct, submitted_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
+         ON CONFLICT (quiz_result_id, question_id) DO NOTHING`,
         [
-          isPassed ? 'completed' : 'failed',
-          score,
-          totalPoints,
-          percentage,
-          isPassed,
-          activeAttempt.rows[0].id
-        ]
-      );
-    } else {
-      const prevAttempts = await query(
-        `SELECT COALESCE(MAX(attempt_number), 0) + 1 as next_attempt
-         FROM student_quiz_attempts WHERE student_id = $1 AND quiz_id = $2`,
-        [child.id, quizId]
-      );
-      attemptNumber = prevAttempts.rows[0]?.next_attempt || 1;
-      await query(
-        `INSERT INTO student_quiz_attempts (
-          student_id, quiz_id, attempt_number, status, score, total_points,
-          percentage, passed, started_at, submitted_at, completed_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), now())`,
-        [
-          child.id,
-          quizId,
-          attemptNumber,
-          isPassed ? 'completed' : 'failed',
-          score,
-          totalPoints,
-          percentage,
-          isPassed,
+          resultRow.id, child.id, quizId, question.id, topicId,
+          question.objective_code || null, question.question_text,
+          JSON.stringify(given ?? null), questionScore, qPoints,
+          questionScore === qPoints, resultRow.submitted_at,
         ]
       );
     }
 
-    // Update lesson progress
-    await updateLessonProgress(child.id, first.course_id, first.lesson_id);
+    await client.query('COMMIT');
+    await updateLessonProgress(child.id, attempt.course_id, attempt.lesson_id);
 
-    const message = percentage >= 80 ? '🎉 በጣም ጎበዝ! ድንቅ ውጤት አምጥተሃል/ሻል!' :
-                    percentage >= 60 ? '⭐ ጥሩ ሰርተሃል/ሻል! ፈተናውን አልፈሃል/ሻል!' : '💪 በርታ/ቺ! ደግመህ/ሽ በመሞከር የተሻለ ውጤት ማምጣት ትችላለህ/ያለሽ!';
+    try {
+      await getOrCreateRecommendation(child);
+    } catch (recommendationError) {
+      console.error('Could not generate a recommendation after quiz submission:', recommendationError.message);
+    }
 
+    const visibleResult = attempt.show_result_immediately === true;
     res.json({
       success: true,
       result: resultRow,

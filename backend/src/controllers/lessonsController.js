@@ -120,17 +120,44 @@ async function createLesson(req, res, next) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Serialize lesson creation for this course. This also keeps the title
+      // check and order assignment safe when two saves happen together.
+      await client.query('SELECT id FROM courses WHERE id = $1 FOR UPDATE', [courseId]);
+      const duplicateTitle = await client.query(
+        `SELECT id, title FROM lessons
+         WHERE course_id = $1 AND lower(btrim(title)) = lower(btrim($2))
+         LIMIT 1`,
+        [courseId, title]
+      );
+      if (duplicateTitle.rows[0]) {
+        const err = new Error('A lesson with this title already exists in this course. Open that lesson to edit it.');
+        err.statusCode = 409;
+        err.lessonId = duplicateTitle.rows[0].id;
+        throw err;
+      }
+
       let nextOrder = requestedOrder;
       if (nextOrder === null) {
         const maxOrder = await client.query(
-          'SELECT COALESCE(MAX(order_index), -1) AS max_order FROM lessons WHERE course_id = $1 FOR UPDATE',
+          'SELECT COALESCE(MAX(order_index), -1) AS max_order FROM lessons WHERE course_id = $1',
           [courseId]
         );
         nextOrder = maxOrder.rows[0].max_order + 1;
       } else {
-        // Insert at the requested position, shifting later lessons down by one.
+        // Lock the course to serialize inserts, then move order values through
+        // a temporary negative range. A direct +1 update can collide with the
+        // UNIQUE(course_id, order_index) constraint while rows are updated.
         await client.query(
-          'UPDATE lessons SET order_index = order_index + 1 WHERE course_id = $1 AND order_index >= $2',
+          'UPDATE lessons SET order_index = -order_index - 1 WHERE course_id = $1',
+          [courseId]
+        );
+        await client.query(
+          `UPDATE lessons
+           SET order_index = CASE
+             WHEN (-order_index - 1) >= $2 THEN -order_index
+             ELSE -order_index - 1
+           END
+           WHERE course_id = $1`,
           [courseId, nextOrder]
         );
       }
@@ -167,6 +194,9 @@ async function createLesson(req, res, next) {
       client.release();
     }
   } catch (err) {
+    if (err.statusCode === 409 && err.lessonId) {
+      return res.status(409).json({ error: err.message, lesson_id: err.lessonId });
+    }
     next(err);
   }
 }

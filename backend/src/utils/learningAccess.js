@@ -169,6 +169,26 @@ async function getResourceAccess(studentId, resourceType, resourceId) {
            AND lr.is_required = TRUE
            AND lr.resource_type <> 'quiz'
            AND srp.status IS DISTINCT FROM 'completed'
+           AND NOT (
+             (lr.resource_type = 'material' AND EXISTS (
+               SELECT 1 FROM student_material_progress mp
+               WHERE mp.student_id = $1 AND mp.material_id = lr.resource_id AND mp.completed = TRUE
+             )) OR
+             (lr.resource_type = 'video' AND EXISTS (
+               SELECT 1 FROM student_video_progress vp
+               WHERE vp.student_id = $1 AND vp.video_id = lr.resource_id AND vp.completed = TRUE
+             )) OR
+             (lr.resource_type = 'activity' AND (
+               EXISTS (
+                 SELECT 1 FROM student_activity_progress ap
+                 WHERE ap.student_id = $1 AND ap.activity_id = lr.resource_id AND ap.status = 'completed'
+               ) OR EXISTS (
+                 SELECT 1 FROM activity_submissions ass
+                 WHERE ass.student_id = $1 AND ass.activity_id = lr.resource_id
+                   AND ass.status IN ('graded', 'reviewed')
+               )
+             ))
+           )
            AND (
              (lr.resource_type = 'material' AND EXISTS (SELECT 1 FROM learning_materials x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
              (lr.resource_type = 'video' AND EXISTS (SELECT 1 FROM videos x WHERE x.id = lr.resource_id AND x.status = 'active')) OR
