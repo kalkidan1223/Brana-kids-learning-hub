@@ -78,7 +78,7 @@ async function createActivity(req, res, next) {
       title, activity_type, instructions, grade_level_id,
       resource_url, max_score, requires_upload, auto_gradable,
       difficulty, estimated_time_minutes, start_date, due_date,
-      display_order, allow_resubmission, activity_config, status, curriculum_objective_id,
+      display_order, allow_resubmission, activity_config, status,
     } = req.body;
 
     if (!title || !VALID_ACTIVITY_TYPES.includes(activity_type) || !instructions) {
@@ -106,18 +106,6 @@ async function createActivity(req, res, next) {
     if (grade_level_id && String(grade_level_id) !== resolvedGradeLevelId) {
       return res.status(400).json({ error: 'Activity grade level must match the course grade level' });
     }
-    if (curriculum_objective_id) {
-      const objective = await query(
-        `SELECT co.id FROM curriculum_objectives co
-         JOIN lessons l ON l.id = $2
-         JOIN courses c ON c.id = l.course_id
-         WHERE co.id = $1 AND co.grade_level_id = c.grade_level_id
-           AND co.subject_id = c.subject_id AND co.is_active = TRUE`,
-        [curriculum_objective_id, lessonId]
-      );
-      if (!objective.rows[0]) return res.status(400).json({ error: 'Choose a learning skill from this course.' });
-    }
-
     const instructorId = await getInstructorIdForUser(req.user.id);
     const result = await query(
       `INSERT INTO activities
@@ -146,7 +134,7 @@ async function createActivity(req, res, next) {
         allow_resubmission ?? false,
         activity_config ? JSON.stringify(activity_config) : null,
         status || 'active',
-        curriculum_objective_id || null,
+        null,
       ]
     );
 
@@ -234,7 +222,6 @@ async function updateActivity(req, res, next) {
       title, instructions, resource_url, max_score, requires_upload,
       auto_gradable, difficulty, estimated_time_minutes, start_date,
       due_date, display_order, allow_resubmission, activity_config, status,
-      curriculum_objective_id,
     } = req.body;
 
     if (status !== undefined && !VALID_ACTIVITY_STATUSES.includes(status)) {
@@ -243,18 +230,6 @@ async function updateActivity(req, res, next) {
     if (difficulty && !VALID_DIFFICULTIES.includes(difficulty)) {
       return res.status(400).json({ error: `difficulty must be one of ${VALID_DIFFICULTIES.join(', ')}` });
     }
-    if (curriculum_objective_id) {
-      const objective = await query(
-        `SELECT co.id FROM curriculum_objectives co
-         JOIN lessons l ON l.id = $2
-         JOIN courses c ON c.id = l.course_id
-         WHERE co.id = $1 AND co.grade_level_id = c.grade_level_id
-           AND co.subject_id = c.subject_id AND co.is_active = TRUE`,
-        [curriculum_objective_id, activity.lesson_id]
-      );
-      if (!objective.rows[0]) return res.status(400).json({ error: 'Choose a learning skill from this course.' });
-    }
-
     const result = await query(
       `UPDATE activities
        SET title = COALESCE($1, title),
@@ -271,9 +246,8 @@ async function updateActivity(req, res, next) {
            allow_resubmission = $12,
            activity_config = COALESCE($13::jsonb, activity_config),
            status = COALESCE($14, status),
-           curriculum_objective_id = COALESCE($15, curriculum_objective_id),
            updated_at = now()
-       WHERE id = $16
+       WHERE id = $15
        RETURNING *`,
       [
         title || null,
@@ -290,7 +264,6 @@ async function updateActivity(req, res, next) {
         allow_resubmission ?? activity.allow_resubmission,
         activity_config ? JSON.stringify(activity_config) : null,
         status || null,
-        curriculum_objective_id || null,
         activity.id,
       ]
     );

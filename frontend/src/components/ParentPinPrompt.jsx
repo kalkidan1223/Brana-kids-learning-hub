@@ -30,17 +30,18 @@ export default function ParentPinPrompt({ action, onVerified, onCancel }) {
         </div>
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         <input
-          type="password"
+          type="text"
           inputMode="numeric"
           pattern="[0-9]{6}"
           maxLength={6}
-          autoComplete="off"
+          autoComplete="one-time-code"
           autoFocus
           required
           aria-label="Parent PIN"
           placeholder="6-digit parent PIN"
           value={pin}
           onChange={event => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+          style={{ WebkitTextSecurity: 'disc' }}
           className="w-full rounded-xl border border-slate-300 px-4 py-3 text-center text-2xl tracking-[0.5em] focus:border-indigo-500 focus:outline-none"
         />
         <div className="flex justify-end gap-3">

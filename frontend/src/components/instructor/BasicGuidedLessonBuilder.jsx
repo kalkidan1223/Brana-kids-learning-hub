@@ -609,7 +609,6 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
 
   // ── Step 4: Activities and Practice ─────────────────────────────────────
   const [practiceBlocks, setPracticeBlocks] = useState([]);
-  const [curriculumObjectives, setCurriculumObjectives] = useState([]);
   const [materialBlocks, setMaterialBlocks] = useState([]);
   const [quiz, setQuiz] = useState({
     title: '', description: '', instructions: '', time_limit_minutes: '',
@@ -738,42 +737,6 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
       ? (question.options?.pairs?.length || question.pairs?.length || 0)
       : 1)
   ), 0);
-
-  useEffect(() => {
-    let active = true;
-
-    async function loadCurriculumObjectives() {
-      if (!info.course_id) {
-        setCurriculumObjectives([]);
-        return;
-      }
-
-      try {
-        let course = selectedCourse;
-        if (!course?.grade_level_id || !course?.subject_id) {
-          const { data } = await axiosClient.get(`/instructor/courses/${info.course_id}`);
-          course = data.course;
-        }
-
-        const params = {};
-        if (course?.grade_level_id) params.grade_level_id = course.grade_level_id;
-        if (course?.subject_id) params.subject_id = course.subject_id;
-        const { data } = await axiosClient.get('/curriculum-objectives', { params });
-        if (active) setCurriculumObjectives(data.objectives || []);
-      } catch (err) {
-        console.error('Error fetching curriculum objectives:', err);
-        if (active) {
-          setCurriculumObjectives([]);
-          setError(err.response?.data?.error || 'Could not load curriculum skills. Practice activities can still be added without one.');
-        }
-      }
-    }
-
-    loadCurriculumObjectives();
-    return () => {
-      active = false;
-    };
-  }, [info.course_id]);
 
   const validateLearningContent = () => {
     if (contentBlocks.length === 0) return 'Add at least one learning content block before continuing.';
@@ -1557,7 +1520,6 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
           activity_type: p.activity_type,
           instructions: p.instructions || 'Follow the instructions to complete the exercise',
           activity_config: { ...(p.original_config || {}), ...config },
-          curriculum_objective_id: p.curriculum_objective_id || null,
           max_score: Number(p.max_score) || 100,
           difficulty: p.difficulty || 'beginner',
           estimated_time_minutes: p.estimated_time_minutes ? Number(p.estimated_time_minutes) : null,
@@ -2470,22 +2432,6 @@ export default function BasicGuidedLessonBuilder({ initialCourseId, initialLesso
                     placeholder="e.g. Tap the star to count, or match the letter!" />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-600">Learning skill (optional)</label>
-                  <select
-                    value={p.curriculum_objective_id || ''}
-                    onChange={(e) => updatePracticeBlock(p.id, 'curriculum_objective_id', e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
-                  >
-                    <option value="">No skill selected</option>
-                    {curriculumObjectives.map((objective) => (
-                      <option key={objective.id} value={String(objective.id)}>
-                        {objective.grade_level_name} · {objective.subject_name} · {objective.title || objective.objective_code}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-xs text-slate-500">The selected skill must match this course’s grade and subject.</p>
-                </div>
 
                 <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
                   <label className="text-xs font-bold text-slate-700">Difficulty<select value={p.difficulty || 'beginner'} onChange={(e) => updatePracticeBlock(p.id, 'difficulty', e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm font-normal"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label>

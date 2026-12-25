@@ -18,6 +18,7 @@ import {
   MdStar,
   MdSchool,
   MdArrowForward,
+  MdQuiz,
 } from 'react-icons/md';
 import InstructorLayout from '../../components/InstructorLayout';
 import axiosClient from '../../api/axiosClient';
@@ -34,6 +35,8 @@ const FEEDBACK_PRESETS = [
 export default function InstructorSubmissions() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [submissions, setSubmissions] = useState([]);
+  const [quizResults, setQuizResults] = useState([]);
+  const [quizResultsError, setQuizResultsError] = useState('');
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -85,8 +88,21 @@ export default function InstructorSubmissions() {
       if (selectedCourse) params.course_id = selectedCourse;
       if (search.trim()) params.search = search.trim();
 
-      const { data } = await axiosClient.get('/instructor/submissions', { params });
-      setSubmissions(data.submissions || []);
+      const [submissionsResult, quizResultsResult] = await Promise.allSettled([
+        axiosClient.get('/instructor/submissions', { params }),
+        axiosClient.get('/instructor/results/quiz-results', {
+          params: { limit: 100, offset: 0, ...(selectedCourse ? { course_id: selectedCourse } : {}) },
+        }),
+      ]);
+      if (submissionsResult.status === 'rejected') throw submissionsResult.reason;
+      setSubmissions(submissionsResult.value.data.submissions || []);
+      if (quizResultsResult.status === 'fulfilled') {
+        setQuizResults(quizResultsResult.value.data.results || []);
+        setQuizResultsError('');
+      } else {
+        setQuizResults([]);
+        setQuizResultsError(quizResultsResult.reason?.response?.data?.error || 'Quiz results could not be loaded.');
+      }
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to load submissions');
     } finally {
@@ -172,6 +188,12 @@ export default function InstructorSubmissions() {
       s.activity_title?.toLowerCase().includes(term) ||
       s.course_title?.toLowerCase().includes(term)
     );
+  });
+  const filteredQuizResults = quizResults.filter((result) => {
+    if (!search.trim()) return true;
+    const term = search.toLowerCase();
+    return [result.student_name, result.quiz_title, result.course_title, result.lesson_title]
+      .some((value) => String(value || '').toLowerCase().includes(term));
   });
 
   const totalCount = submissions.length;
@@ -353,6 +375,59 @@ export default function InstructorSubmissions() {
               Retry
             </button>
           </div>
+        )}
+
+        {/* Quiz results are auto-graded and appear alongside activity submissions. */}
+        {!loading && (
+          <section className="space-y-3 rounded-2xl border border-indigo-100 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MdQuiz className="text-xl text-indigo-600" />
+                <h2 className="text-lg font-extrabold text-slate-900">Quiz Results</h2>
+                <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                  {filteredQuizResults.length} attempts
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">Auto-graded quiz attempts and scores</p>
+            </div>
+
+            {quizResultsError ? (
+              <p className="rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-800">{quizResultsError}</p>
+            ) : filteredQuizResults.length === 0 ? (
+              <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No quiz attempts match the current course or search.</p>
+            ) : (
+              <div className="space-y-2">
+                {filteredQuizResults.map((result) => (
+                  <article key={result.id} className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-lg text-indigo-700">
+                        <MdPerson />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-extrabold text-slate-900">{result.student_name}</p>
+                          <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-100">
+                            Attempt {result.attempt_number} of {result.attempt_count}
+                          </span>
+                          <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${result.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                            {result.passed ? 'Passed' : 'Needs practice'}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-sm font-bold text-indigo-700">{result.quiz_title}</p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {result.course_title}{result.lesson_title ? ` · ${result.lesson_title}` : ''} · {new Date(result.submitted_at).toLocaleString()}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="shrink-0 rounded-xl bg-white px-4 py-2 text-left ring-1 ring-slate-200 sm:text-right">
+                      <p className="text-lg font-black text-slate-900">{Number(result.score)} / {Number(result.total_points)}</p>
+                      <p className="text-xs font-bold text-slate-500">{Math.round(Number(result.percentage) || 0)}% score</p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
         )}
 
         {/* Submissions List */}

@@ -1,16 +1,36 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import axiosClient from '../../api/axiosClient';
+import axiosClient, { getActiveChildId } from '../../api/axiosClient';
 import { traceCharactersFromConfig } from '../../utils/practiceContent';
 
-export default function ActivityPlayer({ activity, onComplete }) {
+function tracingLessonLockKey(lessonId) {
+  if (!lessonId || typeof window === 'undefined') return null;
+  const childId = getActiveChildId() || 'active-child';
+  return `submitted-tracing:${childId}:${lessonId}`;
+}
+
+export default function ActivityPlayer({ activity, onComplete, completed = false, lessonTracingSubmitted = false }) {
   const [submission, setSubmission] = useState(null);
   const [activityData, setActivityData] = useState(activity);
   const [loading, setLoading] = useState(true);
   const [submissionError, setSubmissionError] = useState('');
+  const [tracingAlreadySubmitted, setTracingAlreadySubmitted] = useState(false);
+  const completedTracingSubmissionRef = useRef(null);
 
   useEffect(() => {
     fetchSubmission();
   }, [activity.id]);
+
+  useEffect(() => {
+    const isTracing = ['letter_tracing', 'number_tracing'].includes(activityData?.activity_type);
+    const hasPendingSubmission = submission?.status === 'pending' && submission.submission_id;
+    if (!isTracing || completed || (!lessonTracingSubmitted && !hasPendingSubmission)) return;
+    const completionKey = hasPendingSubmission
+      ? `submission:${submission.submission_id}`
+      : `lesson:${activity.id}`;
+    if (completedTracingSubmissionRef.current === completionKey) return;
+    completedTracingSubmissionRef.current = completionKey;
+    onComplete?.();
+  }, [activity.id, activityData?.activity_type, completed, lessonTracingSubmitted, submission, onComplete]);
 
   const fetchSubmission = async () => {
     try {
@@ -20,6 +40,16 @@ export default function ActivityPlayer({ activity, onComplete }) {
       const response = await axiosClient.get(`/child/activities/${activity.id}`);
       const a = response.data.activity;
       if (a) setActivityData(a);
+      const isTracing = ['letter_tracing', 'number_tracing'].includes(a?.activity_type);
+      const lockKey = isTracing ? tracingLessonLockKey(a?.lesson_id) : null;
+      let browserHasSubmission = false;
+      try {
+        browserHasSubmission = Boolean(lockKey && window.localStorage.getItem(lockKey) === 'submitted');
+        if (a?.submission_id && lockKey) window.localStorage.setItem(lockKey, 'submitted');
+      } catch {
+        // The server remains the authoritative lock when browser storage is unavailable.
+      }
+      setTracingAlreadySubmitted(Boolean(a?.lesson_tracing_submission_id || browserHasSubmission || (isTracing && a?.submission_id)));
       setSubmission(a && a.submission_id ? a : null);
     } catch (err) {
       setSubmissionError(err.response?.data?.error || 'We could not load your activity progress.');
@@ -72,6 +102,28 @@ export default function ActivityPlayer({ activity, onComplete }) {
         <p className="text-green-600 font-medium">
           Your teacher will review your work soon.
         </p>
+      </div>
+    );
+  }
+
+  if (submission && submission.status === 'reviewed') {
+    return (
+      <div className="text-center rounded-3xl border-2 border-emerald-200 bg-emerald-50 px-6 py-10">
+        <div className="mb-3 text-5xl" aria-hidden="true">✅</div>
+        <h3 className="text-2xl font-black text-emerald-800">Your work has been reviewed</h3>
+        {submission.feedback && <p className="mt-3 font-medium text-emerald-700">{submission.feedback}</p>}
+        <p className="mt-2 text-sm font-semibold text-emerald-700">This tracing has already been submitted.</p>
+      </div>
+    );
+  }
+
+  const isTracingActivity = ['letter_tracing', 'number_tracing'].includes(activityData?.activity_type);
+  if (isTracingActivity && (completed || tracingAlreadySubmitted || lessonTracingSubmitted)) {
+    return (
+      <div className="text-center rounded-3xl border-2 border-emerald-200 bg-emerald-50 px-6 py-10">
+        <div className="mb-3 text-5xl" aria-hidden="true">✅</div>
+        <h3 className="text-2xl font-black text-emerald-800">Tracing complete</h3>
+        <p className="mt-2 font-semibold text-emerald-700">This tracing has already been submitted to your teacher.</p>
       </div>
     );
   }
@@ -1627,6 +1679,7 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false, nam
   const [hasDrawing, setHasDrawing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [awaitingReview, setAwaitingReview] = useState(false);
   const [completionPending, setCompletionPending] = useState(false);
   const [retryingCompletion, setRetryingCompletion] = useState(false);
   const writingTarget = String(config?.target_text || config?.target_name || '');
@@ -1723,8 +1776,19 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false, nam
         'submission_text',
         tracing ? `Traced letters: ${traceItems.join(', ')}` : guidedCanvas ? `Practiced writing ${writingKind}: ${writingTarget}` : 'Completed the artwork.'
       );
-      await axiosClient.post(`/child/activities/${activity.id}/submit`, formData);
+      const { data } = await axiosClient.post(`/child/activities/${activity.id}/submit`, formData);
+      if (tracing) {
+        const lockKey = tracingLessonLockKey(activity.lesson_id);
+        try {
+          if (lockKey) window.localStorage.setItem(lockKey, 'submitted');
+        } catch {
+          // The server remains the authoritative lock when browser storage is unavailable.
+        }
+      }
       setSubmitted(true);
+      if (data?.submission?.status === 'pending') {
+        setAwaitingReview(true);
+      }
       await saveLessonProgress();
     } catch (err) {
       alert(err.response?.data?.error || err.message || 'Could not submit your work. Please try again.');
@@ -1739,10 +1803,15 @@ function CanvasActivityPlayer({ activity, config, onSubmit, tracing = false, nam
         <div className="text-6xl" aria-hidden="true">🎨</div>
         <h3 className="mt-3 text-2xl font-black text-emerald-800">{tracing ? 'Beautiful tracing!' : 'Beautiful work!'}</h3>
         <p className="mt-2 font-semibold text-emerald-700">
-          {completionPending
+          {awaitingReview
+            ? 'Your work was sent to your teacher and is waiting for review.'
+            : completionPending
             ? 'Your work was saved, but lesson progress could not be updated.'
             : tracing ? 'Your traced letters have been sent to your teacher.' : 'Your teacher can see your creation now.'}
         </p>
+        {awaitingReview && (
+          <p className="mt-2 text-sm font-semibold text-emerald-700">You can continue to the next step now.</p>
+        )}
         {completionPending && (
           <button
             type="button"
@@ -1890,7 +1959,8 @@ async function createTraceSheetBlob(pages, letters) {
 // ACTIVITY RESULT DISPLAY
 // ============================================
 function ActivityResult({ activity, submission, onRetry }) {
-  const canRetry = activity.allow_resubmission && submission.status === 'graded';
+  const isTracing = ['letter_tracing', 'number_tracing'].includes(activity.activity_type);
+  const canRetry = !isTracing && activity.allow_resubmission && submission.status === 'graded';
 
   return (
     <div className="space-y-6">

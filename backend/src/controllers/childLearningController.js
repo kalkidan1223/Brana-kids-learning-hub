@@ -127,8 +127,24 @@ async function updateLessonProgress(client, studentId, lessonId) {
                 EXISTS (SELECT 1 FROM student_activity_progress ap
                         WHERE ap.student_id = $1 AND ap.activity_id = lr.resource_id AND ap.status = 'completed')
                 OR EXISTS (SELECT 1 FROM activity_submissions ass
+                           JOIN activities submitted_activity ON submitted_activity.id = ass.activity_id
                            WHERE ass.student_id = $1 AND ass.activity_id = lr.resource_id
-                             AND ass.status IN ('graded', 'reviewed'))
+                             AND (
+                               ass.status IN ('graded', 'reviewed')
+                               OR (ass.status = 'pending' AND submitted_activity.activity_type IN ('letter_tracing', 'number_tracing'))
+                             ))
+                OR EXISTS (
+                  SELECT 1 FROM activities required_tracing
+                  WHERE required_tracing.id = lr.resource_id
+                    AND required_tracing.activity_type IN ('letter_tracing', 'number_tracing')
+                    AND EXISTS (
+                      SELECT 1 FROM activity_submissions trace_submission
+                      JOIN activities submitted_tracing ON submitted_tracing.id = trace_submission.activity_id
+                      WHERE trace_submission.student_id = $1
+                        AND submitted_tracing.lesson_id = lr.lesson_id
+                        AND submitted_tracing.activity_type IN ('letter_tracing', 'number_tracing')
+                    )
+                )
               ))
               THEN 'completed' ELSE srp.status END AS status
      FROM lesson_resources lr
@@ -642,15 +658,29 @@ async function getLessonJourney(req, res, next) {
       }
     }
     
+    const lessonHasTracingSubmission = resourcesResult.rows.some((resource) =>
+      resource.resource_type === 'activity' &&
+      ['letter_tracing', 'number_tracing'].includes(resource.activity_type) &&
+      ['pending', 'reviewed', 'graded'].includes(resource.submission_status)
+    );
+
     const hasIncompleteRequiredLessonWork = resourcesResult.rows.some((resource) =>
       resource.is_required &&
       resource.resource_type !== 'quiz' &&
       resource.progress_status !== 'completed' &&
-      resource.submission_status !== 'graded'
+      resource.submission_status !== 'graded' &&
+      !(resource.resource_type === 'activity' &&
+        ['letter_tracing', 'number_tracing'].includes(resource.activity_type) &&
+        lessonHasTracingSubmission)
     );
 
     const resources = resourcesResult.rows.map((resource) => {
-      const status = resource.progress_status || (resource.submission_status === 'graded' ? 'completed' : 'not_started');
+      const tracingSubmitted = resource.resource_type === 'activity' &&
+        ['letter_tracing', 'number_tracing'].includes(resource.activity_type) &&
+        lessonHasTracingSubmission;
+      const status = tracingSubmitted
+        ? 'completed'
+        : resource.progress_status || (resource.submission_status === 'graded' ? 'completed' : 'not_started');
       const isLocked = resource.resource_type === 'quiz' && hasIncompleteRequiredLessonWork;
       
       return {
@@ -1539,10 +1569,14 @@ async function completeActivity(req, res, next) {
     }
 
     const submission = await query(
-      `SELECT id FROM activity_submissions
-       WHERE activity_id = $1 AND student_id = $2
-         AND status IN ('graded', 'reviewed')
-       ORDER BY submitted_at DESC NULLS LAST LIMIT 1`,
+      `SELECT sub.id FROM activity_submissions sub
+       JOIN activities a ON a.id = sub.activity_id
+       WHERE sub.activity_id = $1 AND sub.student_id = $2
+         AND (
+           sub.status IN ('graded', 'reviewed')
+           OR (a.activity_type IN ('letter_tracing', 'number_tracing') AND sub.status = 'pending')
+         )
+       ORDER BY sub.submitted_at DESC NULLS LAST LIMIT 1`,
       [activityId, studentId]
     );
     const progressRow = await query(

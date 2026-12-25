@@ -184,8 +184,23 @@ async function getResourceAccess(studentId, resourceType, resourceId) {
                  WHERE ap.student_id = $1 AND ap.activity_id = lr.resource_id AND ap.status = 'completed'
                ) OR EXISTS (
                  SELECT 1 FROM activity_submissions ass
+                 JOIN activities submitted_activity ON submitted_activity.id = ass.activity_id
                  WHERE ass.student_id = $1 AND ass.activity_id = lr.resource_id
-                   AND ass.status IN ('graded', 'reviewed')
+                   AND (
+                     ass.status IN ('graded', 'reviewed')
+                     OR (ass.status = 'pending' AND submitted_activity.activity_type IN ('letter_tracing', 'number_tracing'))
+                   )
+               ) OR EXISTS (
+                 SELECT 1 FROM activities required_tracing
+                 WHERE required_tracing.id = lr.resource_id
+                   AND required_tracing.activity_type IN ('letter_tracing', 'number_tracing')
+                   AND EXISTS (
+                     SELECT 1 FROM activity_submissions trace_submission
+                     JOIN activities submitted_tracing ON submitted_tracing.id = trace_submission.activity_id
+                     WHERE trace_submission.student_id = $1
+                       AND submitted_tracing.lesson_id = lr.lesson_id
+                       AND submitted_tracing.activity_type IN ('letter_tracing', 'number_tracing')
+                   )
                )
              ))
            )

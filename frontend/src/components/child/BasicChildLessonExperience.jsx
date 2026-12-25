@@ -76,7 +76,11 @@ export default function BasicChildLessonExperience({
         completed.add(idx);
       }
     });
-    setCompletedSteps(completed);
+    setCompletedSteps((previous) => {
+      const merged = new Set(previous);
+      completed.forEach((index) => merged.add(index));
+      return merged;
+    });
 
     if (!resources.length) return;
     const isIncomplete = (r) => r.status !== 'completed' && (r.progress_percentage || 0) < 100;
@@ -103,6 +107,11 @@ export default function BasicChildLessonExperience({
   const currentResource = resources[currentIndex] || null;
   const isLastStep = currentIndex === resources.length - 1;
   const currentStepCompleted = completedSteps.has(currentIndex);
+  const lessonTracingSubmitted = resources.some((resource) => (
+    resource.resource_type === 'activity'
+    && ['letter_tracing', 'number_tracing'].includes(resource.content?.activity_type)
+    && Boolean(resource.content?.submission?.id || resource.status === 'completed' || resource.progress_percentage >= 100)
+  ));
   const allRequiredStepsCompleted = resources.every(
     (resource, index) => !resource.is_required || completedSteps.has(index)
   );
@@ -466,9 +475,17 @@ export default function BasicChildLessonExperience({
                       activity_config: currentResource.content?.activity_config || {},
                       max_score: currentResource.content?.max_score || 100,
                     }}
+                    completed={currentStepCompleted}
+                    lessonTracingSubmitted={lessonTracingSubmitted}
                     onComplete={async () => {
                       try {
-                        await axiosClient.post(`/child/learning/progress/activity/${currentResource.resource_id}/complete`);
+                        const activityType = currentResource?.content?.activity_type;
+                        const tracingActivity = ['letter_tracing', 'number_tracing'].includes(activityType);
+                        try {
+                          await axiosClient.post(`/child/learning/progress/activity/${currentResource.resource_id}/complete`);
+                        } catch (progressError) {
+                          if (!tracingActivity) throw progressError;
+                        }
                         setActivityFeedback(null);
                         markStepDone(currentIndex);
                         return true;

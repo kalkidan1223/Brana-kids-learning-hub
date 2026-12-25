@@ -346,7 +346,7 @@ export default function ActivityBuilder({ open, onClose, lessonId, activity, onS
         max_score: Number(form.max_score) || 100,
         requires_upload: currentTypeConfig?.requiresUpload || false,
         auto_gradable: currentTypeConfig?.autoGradable || false,
-        allow_resubmission: true,
+        allow_resubmission: !['letter_tracing', 'number_tracing'].includes(form.activity_type),
         difficulty: form.difficulty,
         estimated_time_minutes: form.estimated_time_minutes ? Number(form.estimated_time_minutes) : null,
         start_date: form.start_date || null,

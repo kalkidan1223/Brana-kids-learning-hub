@@ -722,6 +722,7 @@ async function getActivity(req, res, next) {
       `SELECT a.*, l.id as lesson_id, l.title as lesson_title,
               c.id as course_id, c.title as course_title, c.grade_level_id,
               asub.id as submission_id, asub.status as submission_status,
+              lesson_trace.id as lesson_tracing_submission_id,
               asub.submission_text, asub.submission_url, asub.score, asub.feedback,
               asub.submitted_at, asub.reviewed_at as graded_at,
               u.full_name as reviewer_name
@@ -732,6 +733,16 @@ async function getActivity(req, res, next) {
          SELECT * FROM activity_submissions WHERE activity_id = a.id AND student_id = $2
          ORDER BY attempt_number DESC, submitted_at DESC, id DESC LIMIT 1
        ) asub ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT trace_sub.id
+         FROM activity_submissions trace_sub
+         JOIN activities trace_activity ON trace_activity.id = trace_sub.activity_id
+         WHERE trace_activity.lesson_id = l.id
+           AND trace_activity.activity_type IN ('letter_tracing', 'number_tracing')
+           AND trace_sub.student_id = $2
+         ORDER BY trace_sub.submitted_at DESC NULLS LAST, trace_sub.id DESC
+         LIMIT 1
+       ) lesson_trace ON TRUE
        LEFT JOIN instructors i ON i.id = asub.reviewed_by
        LEFT JOIN users u ON u.id = i.user_id
        WHERE a.id = $1 AND a.status IN ('active', 'published')`,
@@ -789,6 +800,7 @@ async function submitActivity(req, res, next) {
     }
 
     const activity = actRes.rows[0];
+    const isTracingActivity = ['letter_tracing', 'number_tracing'].includes(activity.activity_type);
     if (activity.grade_level_id !== child.grade_level_id) {
       return res.status(403).json({ error: 'Access denied to this activity' });
     }
@@ -815,20 +827,43 @@ async function submitActivity(req, res, next) {
     let subResult;
     try {
       await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))', [child.id, activityId]);
+      const submissionLockKey = isTracingActivity ? `lesson-tracing:${activity.lesson_id}` : activityId;
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))', [child.id, submissionLockKey]);
       const existing = await client.query(
         `SELECT * FROM activity_submissions
          WHERE activity_id = $1 AND student_id = $2
          ORDER BY attempt_number DESC LIMIT 1 FOR UPDATE`,
         [activityId, child.id]
       );
-      if (existing.rows[0] && !activity.allow_resubmission) {
+      if (existing.rows[0] && (isTracingActivity || !activity.allow_resubmission)) {
         if (existing.rows[0].status === 'graded' || existing.rows[0].status === 'reviewed') {
           await client.query('COMMIT');
           return res.json({ success: true, submission: existing.rows[0], already_completed: true });
         }
         await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'Your answer is waiting for your teacher to review it.' });
+        return res.status(409).json({
+          error: isTracingActivity
+            ? 'You have already submitted this tracing. Your teacher will review it.'
+            : 'Your answer is waiting for your teacher to review it.',
+        });
+      }
+
+      if (isTracingActivity) {
+        const priorTracing = await client.query(
+          `SELECT trace_sub.id
+           FROM activity_submissions trace_sub
+           JOIN activities trace_activity ON trace_activity.id = trace_sub.activity_id
+           WHERE trace_activity.lesson_id = $1
+             AND trace_activity.activity_type IN ('letter_tracing', 'number_tracing')
+             AND trace_sub.student_id = $2
+           ORDER BY trace_sub.submitted_at DESC NULLS LAST, trace_sub.id DESC
+           LIMIT 1`,
+          [activity.lesson_id, child.id]
+        );
+        if (priorTracing.rows[0]) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'You have already submitted the tracing for this lesson.' });
+        }
       }
 
       const attemptNumber = Number(existing.rows[0]?.attempt_number || 0) + 1;
@@ -855,7 +890,8 @@ async function submitActivity(req, res, next) {
     // so a failure in these auxiliary writes must never tell the child that the
     // submission failed (previously a bad column here caused exactly that).
     try {
-      const actProgStatus = initialStatus === 'graded' ? 'completed' : 'awaiting_review';
+      const countsAsComplete = initialStatus === 'graded' || isTracingActivity;
+      const actProgStatus = countsAsComplete ? 'completed' : 'awaiting_review';
       await query(
         `INSERT INTO student_activity_progress (
           student_id, activity_id, status, progress_percentage,
@@ -872,8 +908,8 @@ async function submitActivity(req, res, next) {
           child.id,
           activityId,
           actProgStatus,
-          initialStatus === 'graded' ? 100 : 0,
-          initialStatus === 'graded' ? new Date() : null,
+          countsAsComplete ? 100 : 0,
+          countsAsComplete ? new Date() : null,
         ]
       );
 
@@ -882,7 +918,7 @@ async function submitActivity(req, res, next) {
         'SELECT id FROM lesson_resources WHERE lesson_id = $1 AND resource_type = $2 AND resource_id = $3',
         [activity.lesson_id, 'activity', activityId]
       );
-      if (lrRes.rows.length > 0 && initialStatus === 'graded') {
+      if (lrRes.rows.length > 0 && countsAsComplete) {
         await query(
           `INSERT INTO student_resource_progress (
             student_id, lesson_resource_id, status, progress_percentage,
@@ -899,8 +935,8 @@ async function submitActivity(req, res, next) {
         );
       }
 
-      // Pending handwriting, speaking, reading, and tracing stays locked until
-      // a teacher records a review; submitted work is not lesson completion.
+      // Tracing submissions complete the practice step immediately. Other
+      // pending handwriting, speaking, and reading work waits for teacher review.
       await updateLessonProgress(child.id, activity.course_id, activity.lesson_id);
     } catch (progressErr) {
       // The submission is already saved — log and continue rather than 500.

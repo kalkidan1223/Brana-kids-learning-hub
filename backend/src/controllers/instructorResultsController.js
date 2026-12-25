@@ -246,6 +246,8 @@ async function getQuizResults(req, res, next) {
         qr.percentage,
         qr.submitted_at,
         qr.answers,
+        ROW_NUMBER() OVER (PARTITION BY qr.quiz_id, qr.student_id ORDER BY qr.submitted_at, qr.id)::int AS attempt_number,
+        COUNT(*) OVER (PARTITION BY qr.quiz_id, qr.student_id)::int AS attempt_count,
         s.full_name as student_name,
         q.title as quiz_title,
         q.passing_score as quiz_passing_score,
